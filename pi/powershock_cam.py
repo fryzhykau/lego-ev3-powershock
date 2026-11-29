@@ -284,13 +284,19 @@ def make_handler(frames, key, args):
 
         def do_POST(self):
             url = urlparse(self.path)
+            # read a small body before any answer: closing with it unread resets the connection,
+            # and the client can lose the answer
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            raw = self.rfile.read(n) if 0 < n <= 4096 else b""
             if not self._allowed(url):
                 return self._send(403, b'{"error": "wrong or missing key"}', "application/json")
             if url.path != "/settings":
                 return self._send(404, b'{"error": "not found"}', "application/json")
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n)) if 0 < n <= 4096 else None
+                body = json.loads(raw) if raw else None
                 colours = body["colours"]
                 if colours not in COLOURS:
                     raise ValueError
