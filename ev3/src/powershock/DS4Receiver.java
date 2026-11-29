@@ -41,7 +41,7 @@ public final class DS4Receiver {
     static final long TELEMETRY_MS = 250;
     /** Longest line accepted; longer ones are dropped. */
     static final int MAX_LINE = 256;
-    /** A connection that sends nothing valid for this long is closed, so others can connect. */
+    /** A connection that sends nothing valid for this long is closed. */
     static final int IDLE_MS = 5000;
     /** Most motor tests waiting at once; more are dropped. */
     static final int MAX_TESTS = 32;
@@ -144,19 +144,9 @@ public final class DS4Receiver {
     /** Sends the latest status line to the PC 4 times a second. Blocking here can't stop the motors' watchdog. */
     private static void sendStatus() {
         String last = null;
-        java.io.OutputStream greeted = null;
         while (running) {
-            java.io.OutputStream out = clientOut;
+            java.io.OutputStream out = clientOut; // the version line went first, from the connection's own thread
             String t = telemetry;
-            if (out != null && out != greeted) {
-                greeted = out; // a new connection: say which version this is, first
-                try {
-                    out.write(("V " + Version.get() + "\n").getBytes("US-ASCII"));
-                    out.flush();
-                } catch (IOException e) {
-                    // the reader thread notices the drop
-                }
-            }
             if (out != null && t != last && t.length() > 0) {
                 last = t;
                 try {
@@ -174,66 +164,142 @@ public final class DS4Receiver {
         }
     }
 
+    /** The connection that drives; null while there is none. */
+    private static volatile Socket current;
+    /** Connections open at once, driving or not; more are refused, so a flood can't use up the brick. */
+    private static int open;
+    static final int MAX_OPEN = 8;
+
+    /**
+     * Each connection gets its own thread, and the newest one that sends a valid line drives. When
+     * WiFi drops, the PC connects again, but the brick may not have heard that the old connection
+     * ended (the PC's reset got lost on the way) and would wait up to IDLE_MS for it, while the new
+     * one sat unanswered. A connection that only looks (the console's scan or address check) sends
+     * nothing and never takes over, so it can't disturb the one that drives.
+     */
     private static void serve(ServerSocket server) {
         while (running) {
-            Socket s = null;
             try {
-                s = server.accept();
-                s.setTcpNoDelay(true);
-                s.setSoTimeout(1000);
-                clientConnected = true;
-                clientOut = s.getOutputStream();
-                InputStream in = new BufferedInputStream(s.getInputStream());
-                StringBuilder line = new StringBuilder();
-                boolean tooLong = false;
-                long lastValid = System.currentTimeMillis();
-                while (running) {
-                    int c;
-                    try {
-                        c = in.read();
-                    } catch (SocketTimeoutException e) {
-                        c = -2; // nothing for a second; the main loop's watchdog stops the motors
+                final Socket s = server.accept();
+                synchronized (DS4Receiver.class) {
+                    if (open >= MAX_OPEN) {
+                        s.close();
+                        continue;
                     }
-                    if (c == -1) {
-                        break; // closed by the PC
-                    }
-                    if (c == '\n') {
-                        if (!tooLong && line.length() > 0) {
-                            try {
-                                if (parse(line.toString())) {
-                                    lastValid = System.currentTimeMillis();
-                                }
-                            } catch (RuntimeException ignored) {
-                                // anything odd in one line must not end the connection
+                    open++;
+                }
+                Thread t = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            handle(s);
+                        } finally {
+                            synchronized (DS4Receiver.class) {
+                                open--;
                             }
                         }
-                        line.setLength(0);
-                        tooLong = false;
-                    } else if (c >= 0 && c != '\r') {
-                        if (line.length() < MAX_LINE) {
-                            line.append((char) c);
-                        } else {
-                            tooLong = true; // drop the rest of this line
+                    }
+                }, "client");
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable e) {
+                // server closed, or out of threads: wait a moment and accept again
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ie) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private static void handle(Socket s) {
+        boolean mine = false; // this connection drives (or did)
+        try {
+            s.setTcpNoDelay(true);
+            s.setSoTimeout(1000);
+            java.io.OutputStream out = s.getOutputStream();
+            out.write(("V " + Version.get() + "\n").getBytes("US-ASCII")); // say which version this is, first
+            out.flush();
+            InputStream in = new BufferedInputStream(s.getInputStream());
+            StringBuilder line = new StringBuilder();
+            boolean tooLong = false;
+            long lastValid = System.currentTimeMillis();
+            while (running) {
+                int c;
+                try {
+                    c = in.read();
+                } catch (SocketTimeoutException e) {
+                    c = -2; // nothing for a second; the main loop's watchdog stops the motors
+                }
+                if (c == -1) {
+                    break; // closed by the PC
+                }
+                if (c == '\n') {
+                    if (!tooLong && line.length() > 0) {
+                        String text = line.toString();
+                        Socket old = null;
+                        synchronized (DS4Receiver.class) {
+                            if (mine && current != s) {
+                                break; // a newer connection took over: a late line from here must not drive
+                            }
+                            boolean valid;
+                            try {
+                                valid = parse(text, false);
+                            } catch (RuntimeException e) {
+                                valid = false; // anything odd in one line must not end the connection
+                            }
+                            if (valid && !mine) {
+                                mine = true; // take over; the old connection's last command must not drive this one
+                                old = current;
+                                current = s;
+                                portLine = null;
+                                lastCmdAt = 0;
+                                clientConnected = true;
+                                clientOut = out;
+                            }
+                            if (valid) {
+                                parse(text, true);
+                                lastValid = System.currentTimeMillis();
+                            }
+                        }
+                        if (old != null) {
+                            try {
+                                old.close(); // its thread wakes up with an error and stops the motors
+                            } catch (IOException ignored) {
+                            }
                         }
                     }
-                    if (System.currentTimeMillis() - lastValid > IDLE_MS) {
-                        break; // silent or talking nonsense: let someone else connect
+                    line.setLength(0);
+                    tooLong = false;
+                } else if (c >= 0 && c != '\r') {
+                    if (line.length() < MAX_LINE) {
+                        line.append((char) c);
+                    } else {
+                        tooLong = true; // drop the rest of this line
                     }
                 }
-            } catch (Throwable e) {
-                // client dropped, server closed, or something unexpected: accept again
-            } finally {
-                clientConnected = false;
-                clientOut = null;
-                portLine = null;
-                lastCmdAt = 0;
-                queueTest(new String[] {"M", "*", "stop"}); // connection gone: stop everything now
-                if (s != null) {
-                    try {
-                        s.close();
-                    } catch (IOException ignored) {
-                    }
+                if (System.currentTimeMillis() - lastValid > IDLE_MS) {
+                    break; // silent or talking nonsense: let someone else connect
                 }
+            }
+        } catch (Throwable e) {
+            // client dropped, closed because a newer one took over, or something unexpected
+        } finally {
+            synchronized (DS4Receiver.class) {
+                if (current == s) {
+                    current = null;
+                    clientConnected = false;
+                    clientOut = null;
+                    portLine = null;
+                    lastCmdAt = 0;
+                }
+            }
+            if (mine) {
+                queueTest(new String[] {"M", "*", "stop"}); // the driving connection is gone: stop everything now
+            }
+            try {
+                s.close();
+            } catch (IOException ignored) {
             }
         }
     }
@@ -277,17 +343,21 @@ public final class DS4Receiver {
 
     /**
      * Accepts "l r a" (driving) or "M <port|*> <run|rotate|stop> [value] [speed]" (testing one
-     * motor); ignores anything malformed.
+     * motor); ignores anything malformed. With apply false it only says whether the line is valid.
      */
-    static boolean parse(String line) {
+    static boolean parse(String line, boolean apply) {
         String[] p = line.trim().split("\\s+");
         if (p.length >= 3 && p[0].equals("M")) {
-            queueTest(p);
+            if (apply) {
+                queueTest(p);
+            }
             return true;
         }
         if (p.length >= 2 && p[0].equals("P")) {
-            portLine = p;
-            portLineAt = System.currentTimeMillis();
+            if (apply) {
+                portLine = p;
+                portLineAt = System.currentTimeMillis();
+            }
             return true;
         }
         if (p.length != 3) {
@@ -297,6 +367,9 @@ public final class DS4Receiver {
             int l = clamp(Integer.parseInt(p[0]));
             int r = clamp(Integer.parseInt(p[1]));
             int a = clamp(Integer.parseInt(p[2]));
+            if (!apply) {
+                return true;
+            }
             cmdL = l;
             cmdR = r;
             cmdA = a;

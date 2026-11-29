@@ -30,6 +30,9 @@ class LinkTest(unittest.TestCase):
         self.link.disconnect()
 
     def test_connect_opens_exactly_one_connection(self):
+        deadline = time.monotonic() + 2  # an earlier test's connections may still be closing
+        while self.fake.clients and time.monotonic() < deadline:
+            time.sleep(0.02)
         before = self.fake.clients
         self.assertTrue(self.link.connect("127.0.0.1"))
         time.sleep(2.0)  # the sender thread must not open a second one
@@ -150,6 +153,64 @@ class LinkTest(unittest.TestCase):
             self.assertIsNone(self.link.inp)
         self.assertTrue(self.link.set_input(go, epoch=self.link.arm(self.link.status()["epoch"])["epoch"]))
 
+    def drive_until(self, epoch, done, limit):
+        """Keeps the controls held forward, like the page, until done() or the time limit."""
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            self.assertTrue(self.link.set_input(GO, epoch))
+            if done():
+                return True
+            time.sleep(0.03)
+        return False
+
+    def test_a_short_stall_pauses_the_motors_without_dropping_the_link(self):
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        self.drive_until(epoch, lambda: False, 0.4)
+        sent, send = [], self.link._send
+        with patch.object(self.link, "_send", lambda s, gen, line: sent.append(line) or send(s, gen, line)):
+            self.fake.mute_until = time.monotonic() + 1.8  # the brick goes quiet for longer than the old 1.5 s limit
+            self.assertTrue(self.drive_until(epoch, lambda: self.link.status()["holding"], 1.2), "never paused")
+            self.assertEqual(self.link.status()["sending"], dict.fromkeys(c.mapping.PORTS))
+            at_hold = len(sent)
+            self.drive_until(epoch, lambda: False, 0.5)
+            during = sent[at_hold - 1:]
+            self.assertLessEqual(len(sent) - at_hold, 1, "nothing new queues up while the brick is quiet")
+            self.assertEqual(during[-1], c.mapping.line({}), "the last line sent before the pause stops every motor")
+            self.assertTrue(self.drive_until(epoch, lambda: not self.link.status()["holding"], 2.0), "never resumed")
+            resumed = len(sent)
+            self.drive_until(epoch, lambda: len(sent) > resumed + 5, 1.0)
+        st = self.link.status()
+        self.assertTrue(st["connected"])
+        self.assertTrue(st["armed"], "Motors stays on through a short stall")
+        self.assertEqual((st["holds"], st["drops"]), (1, 0))
+        self.assertGreater(len(sent), resumed + 5, "driving goes on once the brick answers")
+        self.assertNotEqual(sent[-1], c.mapping.line({}))
+
+    def test_a_new_connection_takes_over_only_once_it_sends_a_command(self):
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        self.drive_until(epoch, lambda: self.link.status()["telemetry"], 1.0)
+        self.assertTrue(c.is_receiver("127.0.0.1"))  # the console's scan only looks ...
+        with socket.create_connection(("127.0.0.1", c.EV3_PORT), timeout=1):
+            self.drive_until(epoch, lambda: False, 1.0)  # ... and a connection that says nothing just waits
+        st = self.link.status()
+        self.assertTrue(st["connected"] and st["armed"] and st["telemetry"] and not st["holding"])
+        # the PC came back on a new connection while the brick still holds the old one: the new one drives
+        with patch.object(self.link, "_open", lambda *a: False), \
+                socket.create_connection(("127.0.0.1", c.EV3_PORT), timeout=1) as s:  # no reconnecting meanwhile
+            s.sendall(b"P A=- B=- C=- D=-\n")
+            dropped, deadline = False, time.monotonic() + 1.0
+            while time.monotonic() < deadline and not dropped:
+                dropped = not self.link.status()["armed"]
+                time.sleep(0.02)
+            self.assertTrue(dropped, "the old connection is closed and Motors goes off")
+            s.settimeout(1)
+            got = b""
+            while b"\nT " not in got:
+                got += s.recv(4096)
+            self.assertTrue(got.startswith(b"V "))
+
     def test_silent_brick_is_dropped(self):
         # a server that accepts but never sends status lines
         srv = socket.socket()
@@ -162,14 +223,17 @@ class LinkTest(unittest.TestCase):
             self.assertTrue(self.link.connect("127.0.0.1"))
             conn, _ = srv.accept()
             srv.close()  # no reconnecting to it afterwards
-            dropped = False
-            for _ in range(30):
+            dropped = held = False
+            for _ in range(45):
                 time.sleep(0.1)
+                held = held or self.link.status()["holding"]
                 with self.link.lock:
                     if self.link.sock is None:
                         dropped = True
                         break
-            self.assertTrue(dropped, "a brick that never answers should be dropped within ~2 s")
+            self.assertTrue(held, "motors pause first, while the link may still recover")
+            self.assertTrue(dropped, "a brick that never answers should be dropped within ~3 s")
+            self.assertEqual(self.link.status()["drops"], 1)
             conn.close()
         finally:
             c.EV3_PORT = old

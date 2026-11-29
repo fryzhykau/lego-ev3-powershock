@@ -507,6 +507,12 @@ The hardest problems so far, grouped by where they came from.
 - Practice and the brick used the same saved settings even though they have different motors and geometry. Each now has its own controls, map and calibration. Practice keeps its measurements in memory, and copying controls to the brick takes an explicit action.
 - A missing or unusable reading is different from a fresh reading of clear space. The optional coverage setting checks the requested direction before allowing the robot to drive.
 
+## Riding out weak WiFi
+
+- **What went wrong:** on a low battery and a weak signal, driving kept stopping. Each WiFi stall over 1.5 s dropped the whole link, switched Motors off, and the brick could then take up to 5 s to notice and answer the new connection.
+- **A stall isn't a drop:** most stalls end by themselves within a couple of seconds. Now the console pauses the motors after 0.6 s of silence and sends nothing that could queue up and arrive late, then carries on when the brick answers. Only 3 s of silence counts as a lost link.
+- **The newest connection wins:** the brick serves each connection on its own thread, and the newest one that sends a command takes over. A connection that only looks (a scan) sends nothing, so it can't steal the link.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

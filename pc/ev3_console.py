@@ -44,6 +44,11 @@ RATE_HZ = 50
 INPUT_STALE_S = 0.3  # the page must keep renewing permission to move
 FIT_SETTLE_S = 1.5   # the motors plugged in stay the same this long before the controls move to them
 FIT_IDLE_S = 2.0     # ... and nobody has driven for this long: a job never moves while someone drives
+# The brick sends status 4 times a second. On weak WiFi a second or two of silence is common and
+# the link recovers by itself, so silence first pauses the motors and only a long one drops the link.
+QUIET_S = 0.6   # no status for this long: the link is stalling; stop the motors and send nothing new
+LOST_S = 3.0    # no status for this long: the link is gone; drop it (Motors off) and connect again
+RETRY_S = 1.0   # between connection attempts; the first one after a drop goes at once
 LEJOS_PAN_IP = "10.0.1.1"
 PORT_CHECK_EVERY_S = 60
 
@@ -88,6 +93,9 @@ class Link:
         self.out = {}
         self.sent = 0
         self.rate = 0.0
+        self.holding = False   # the brick has gone quiet (QUIET_S): motors paused until it answers again
+        self.holds = 0         # how often that happened on this connection
+        self.drops = 0         # links dropped while wanted, since the console started
         self.lost_at = None    # when the link dropped while still wanted
         self.find_at = 0.0     # when the brick was last looked for at a new address
         self.moved = None      # {"from", "to"}: the brick came back at a new address
@@ -126,7 +134,10 @@ class Link:
 
     def _lost(self, err):
         """The link dropped (call with the lock held): forget the input, so nothing drives on reconnect."""
+        if self.sock is not None and self.want:
+            self.drops += 1
         self.sock, self.error = None, err
+        self.holding = False
         self._disarm()
         self.stopping = False
         if self.on_lost:
@@ -191,6 +202,7 @@ class Link:
                 s.close()  # someone else connected (or the user changed their mind) meanwhile
                 return self.sock is not None
             self.sock = s
+            self.holding, self.holds = False, 0
             self.brick_version = None
             self.telemetry = None
             self.world.relink()  # motor angles restart from 0 with a new connection
@@ -437,6 +449,9 @@ class Link:
                               decisions=self.brake.decisions(time.monotonic())),
                 "rate": round(self.rate),
                 "sent": self.sent,
+                "holding": self.holding and self.sock is not None,
+                "holds": self.holds,
+                "drops": self.drops,
             }
 
     def _run(self):
@@ -476,6 +491,17 @@ class Link:
                         for q, v in tj["drive"].items():
                             res[q] = ("s", v if moving else 0)
                 res = self.brake.apply(res, lay, eye, m.get("brake") or brake.settings({}), robot, t0, view)
+                # The brick has gone quiet: what we send now would only queue up and arrive late, in a
+                # burst. Send one stop line (it lands after anything still queued) and then nothing,
+                # until the brick answers again. Motors stays on: driving goes on from the controls as
+                # they are then, just as after a short stall the brick's own watchdog rides out.
+                quiet = s is not None and t0 - self.telemetry_at > QUIET_S
+                if quiet:
+                    res = dict.fromkeys(mapping.PORTS)
+                hold_starts = quiet and not self.holding
+                if hold_starts:
+                    self.holds += 1
+                self.holding = quiet
                 self.out = res
                 volts = ((self.telemetry or {}).get("battery") or {}).get("volts") if s and t0 - self.telemetry_at < 1.5 else None
                 power, straight = self.brake.state.get("given"), _straight(res, lay, m) and not tj
@@ -484,13 +510,15 @@ class Link:
             if expired:
                 self.stop(epoch)
             elif s:
-                if self._send(s, epoch, mapping.line(res)):
+                last_retry = 0.0  # if this link drops, try again at once
+                if (not quiet or hold_starts) and self._send(s, epoch, mapping.line(res)):
                     window_count += 1
                     with self.lock:
                         self.sent += 1
-            elif want and t0 - last_retry > 1.5:
+            elif want and t0 - last_retry > RETRY_S:
                 last_retry = t0
-                self._open(blocking=False)
+                # off this thread: a connection attempt can take seconds, and this loop drives the motors
+                threading.Thread(target=self._open, args=(False,), name="connect", daemon=True).start()
             # Lost for a while: the brick may have moved to another WiFi network, and been given
             # a new address there. Look for it on this laptop's networks now and then.
             if s or not want:
@@ -500,11 +528,11 @@ class Link:
             elif not self.practice and t0 - self.lost_at > FIND_AFTER and t0 - self.find_at > FIND_EVERY:
                 self.find_at = t0
                 threading.Thread(target=self._find, daemon=True).start()
-            # The brick sends status 4 times a second. Silence means the link is dead even if
-            # Windows still accepts our writes: drop it hard (discarding queued commands) and retry.
+            # Long silence means the link is dead even if Windows still accepts our writes: drop it
+            # hard (discarding queued commands) and retry.
             if s:
                 with self.lock:
-                    silent = self.sock is s and t0 - self.telemetry_at > 1.5
+                    silent = self.sock is s and t0 - self.telemetry_at > LOST_S
                     if silent:
                         self._lost("the brick stopped answering")
                 if silent:
@@ -622,6 +650,8 @@ class FakeEV3:
         self.last_at = 0.0
         self.lines = 0
         self.clients = 0
+        self.mute_until = 0.0  # sends no status until then (time.monotonic), like a brick on weak WiFi
+        self.driver = None     # the connection that drives
 
     def start(self):
         if self.srv:
@@ -650,6 +680,13 @@ class FakeEV3:
                 return
             threading.Thread(target=self._client, args=(conn,), daemon=True).start()
 
+    def _take_over(self, conn):
+        """The newest connection that sends a command drives, as on the real receiver: the old one is closed."""
+        with self.lock:
+            old, self.driver = self.driver, conn
+        if old is not None and old is not conn:
+            _abort(old)
+
     def _client(self, conn):
         """Simulates the receiver: a robot with a medium motor on A, large motors on B and C, a
         medium steering motor on D that meets end stops at 55° each way (PRACTICE_STOP), a touch sensor on 1, a colour sensor on 3 facing the floor and an infrared sensor on 4
@@ -674,6 +711,7 @@ class FakeEV3:
         tests = {}  # port -> {"pct", "until"} for held runs, or {"pct", "left"} for exact turns
         pcmd, pcmd_at = {}, 0.0  # latest mapping line
         truth = worldmap.Odometry()  # the pretend robot's real position, for its sensors
+        mine = False  # this connection drives: it has sent a command
         try:
             while self.srv:
                 now = time.monotonic()
@@ -722,7 +760,7 @@ class FakeEV3:
                 truth.update(dict(tacho, D=tacho["D"] - (stop_lo + stop_hi) / 2), lay, worldmap.ROBOT)
                 with self.lock:
                     self.pose = (truth.x, truth.y, truth.th)
-                if now - last_status >= 0.25:
+                if now - last_status >= 0.25 and now >= self.mute_until and self.driver is conn:
                     # Same status line the real receiver sends.
                     last_status = now
                     load = sum(abs(speeds[k]) / max_dps[k] for k in speeds) / 3
@@ -745,6 +783,10 @@ class FakeEV3:
                 *lines, buf = buf.split(b"\n")
                 for line in lines:
                     p = line.decode("ascii", "replace").split()
+                    if not mine and ((len(p) >= 3 and p[0] == "M") or (len(p) >= 2 and p[0] == "P")
+                                     or (len(p) == 3 and all(x.lstrip("-").isdigit() for x in p))):
+                        self._take_over(conn)
+                        mine = True
                     if len(p) >= 3 and p[0] == "M":
                         port, action = p[1], p[2]
                         val = int(p[3]) if len(p) > 3 else 0
@@ -792,7 +834,9 @@ class FakeEV3:
             conn.close()
             with self.lock:
                 self.clients -= 1
-                self.pose = None
+                if self.driver is conn:
+                    self.driver = None
+                    self.pose = None
 
     def picture(self):
         """What the practice robot's camera sees, while Practice runs and the console is linked to it."""

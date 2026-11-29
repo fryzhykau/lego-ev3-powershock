@@ -3347,7 +3347,7 @@ function drawPad(p) {
     const v = sent[x], pct = outPct(x, v), w = Math.abs(pct) / 2, left = pct >= 0 ? 50 : 50 - w;
     return `<div class="get ${pct ? "" : "idle"}"><span><b>${x}</b> ${esc((roleOf(x) || "").replace(/ \(.*\)/, ""))}</span><span class="bar"><i style="left:${left}%;width:${w}%"></i></span><span class="val">${outText(v)}</span></div>`;
   }).join("") : '<p class="muted">No ports mapped. Set them up on the Driving page.</p>');
-  $("getWhy").textContent = !L.connected ? "Not connected to the brick." : !S.armed ? (S.disarmWhy || "Motors are off. Turn them on to drive.") : q.btn.circle ? "◯ held: handbrake, the drive motors brake and steering still works." : `Speed limit ${speed}%.` + (boostAxis !== "none" ? ` Hold ${boostAxis} for more.` : "");
+  $("getWhy").textContent = !L.connected ? "Not connected to the brick." : L.holding ? "The brick isn't answering, so the motors are paused. Driving goes on when it answers; the link drops after 3 s." : !S.armed ? (S.disarmWhy || "Motors are off. Turn them on to drive.") : q.btn.circle ? "◯ held: handbrake, the drive motors brake and steering still works." : `Speed limit ${speed}%.` + (boostAxis !== "none" ? ` Hold ${boostAxis} for more.` : "");
   // glow the sockets that are being driven
   document.querySelectorAll(".sock").forEach((el) => el.classList.toggle("active", !!outPct(el.dataset.p, sent[el.dataset.p]) && !!plugged(el.dataset.p)));
 }
@@ -3430,7 +3430,8 @@ async function pollLinkOnce() {
     S.mapSeen = srv; S.mapNext = null;
     if (JSON.stringify(S.mapDraft) !== srv) { S.mapDraft = structuredClone(L.mapping); drawControls(true); }
   }
-  if (L.connected) { $("sbLinkDot").className = "dot go"; $("sbLink").innerHTML = `<b>${practice ? "Practice" : esc(L.via || "Connected")}</b> <span class="opt">${esc(practice ? "" : L.host)}</span>`; }
+  if (L.connected && L.holding) { $("sbLinkDot").className = "dot warn"; $("sbLink").innerHTML = `<b>Weak link</b> <span class="opt">motors paused</span>`; }
+  else if (L.connected) { $("sbLinkDot").className = "dot go"; $("sbLink").innerHTML = `<b>${practice ? "Practice" : esc(L.via || "Connected")}</b> <span class="opt">${esc(practice ? "" : L.host)}</span>`; }
   else if (L.want && !practice && brickState() === "unreachable") { $("sbLinkDot").className = "dot bad"; $("sbLink").innerHTML = `Brick not reachable, still trying <span class="opt">${esc(L.host)}</span>`; }
   else if (L.want) { $("sbLinkDot").className = "dot warn"; $("sbLink").textContent = `Reconnecting to ${practice ? "practice brick" : L.host}`; }
   else if (brickState() === "unreachable") { $("sbLinkDot").className = "dot bad"; $("sbLink").innerHTML = `Brick not reachable <span class="opt">${esc(brickHost())}</span>`; }
