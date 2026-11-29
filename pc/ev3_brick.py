@@ -10,6 +10,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -248,6 +249,115 @@ def stop(host):
     return {"ok": True}
 
 
+# ---------- driving straight from the controller (powershock-bt.jar, DS4Drive) ----------
+
+DIRECT_JAR = "powershock-bt.jar"
+DIRECT_CFG = f"{PROGRAMS_DIR}/powershock-direct.cfg"
+DIRECT_STATUS = "/tmp/powershock-direct.txt"
+MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
+# the controller's Bluetooth HID entry in Windows; Sony's headphones share the vendor id, so match the DualShock 4s
+_DS4_PNP = re.compile(r"^BTHENUM\\\{00001124-[^}]*\}_VID&0002054C_PID&(05C4|09CC)\\.*&([0-9A-F]{12})_C[0-9A-F]+$", re.I)
+DS4_QUERY = "Get-PnpDevice -ErrorAction SilentlyContinue | ForEach-Object { $_.InstanceId }"
+
+
+def controller_address(mac):
+    """'aa-bb-cc-dd-ee-ff' or 'AABBCCDDEEFF' -> 'AA:BB:CC:DD:EE:FF', or None."""
+    s = str(mac or "").strip()
+    if not re.fullmatch(r"[0-9A-Fa-f]{2}([:-]?[0-9A-Fa-f]{2}){5}", s):
+        return None
+    h = re.sub(r"[:-]", "", s).upper()
+    return ":".join(h[i:i + 2] for i in range(0, 12, 2))
+
+
+def paired_controllers(instance_ids):
+    """The addresses of the DualShock 4s paired with Windows, from its device ids."""
+    found = []
+    for iid in instance_ids:
+        m = _DS4_PNP.match(iid.strip())
+        if m:
+            a = controller_address(m.group(2))
+            if a and a not in found:
+                found.append(a)
+    return found
+
+
+def find_controllers():
+    """Asks Windows which DualShock 4s are paired with this laptop (read only)."""
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", DS4_QUERY],
+                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    return paired_controllers(p.stdout.splitlines())
+
+
+def direct_config(m, controller, centres=None):
+    """The controls (a validated mapping.py mapping) as lines for DirectMap on the brick."""
+    if not MAC_RE.match(controller or ""):
+        raise BrickError("That isn't a controller address (six pairs like AA:BB:CC:DD:EE:FF).")
+    f = lambda v: f"{float(v):g}"  # noqa: E731
+    st = m.get("sticks") or {}
+    out = [f"controller {controller}", f"sticks {f(st.get('deadzone', 8))} {f(st.get('curve', 0))}"]
+    for a in ("lx", "ly", "rx", "ry"):
+        lo, hi = (st.get("span") or {}).get(a, [-1.0, 1.0])
+        out.append(f"stick {a} {f((st.get('offset') or {}).get(a, 0.0))} {f(lo)} {f(hi)}")
+    d, sp = m["drive"], m["speed"]
+    out += [f"drive {d['throttle']} {d['steer']} {f(d['turn'])}", f"speed {f(sp['base'])} {sp['boost']}"]
+    for p, c in m["ports"].items():
+        inv = int(bool(c.get("invert")))
+        if c["mode"] == "drive":
+            out.append(f"port {p} drive {c['side']} {inv} {f(c['max'])} {f(c['smooth'])}")
+        elif c["mode"] == "speed":
+            out.append(f"port {p} speed {c['input']} {inv} {f(c['max'])} {f(c['smooth'])}")
+        elif c["mode"] == "position":
+            out.append(f"port {p} position {c['input']} {inv} {f(c['range'])} {f(c['speed'])} {f(c['smooth'])}")
+        elif c["mode"] == "follow":
+            out.append(f"port {p} follow {c['leader']} {inv}")
+        else:
+            out.append(f"port {p} off")
+    for p, deg in (centres or {}).items():
+        if p in ("A", "B", "C", "D") and deg is not None:
+            out.append(f"centre {p} {int(round(max(-720, min(720, deg))))}")
+    return "\n".join(out) + "\n"
+
+
+def parse_direct_status(raw):
+    """The direct program's status line, plus "running" when its process was found."""
+    lines = raw.splitlines()
+    running = "running" in (l.strip() for l in lines)
+    state, _, detail = (lines[0] if lines and lines[0].strip() != "running" else "").partition("\t")
+    state = state.strip() if running and state.strip() in DIRECT_STATES else "starting" if running else "stopped"
+    return {"ok": True, "running": running, "state": state, "detail": detail.strip()[:200] if running else ""}
+
+
+DIRECT_STATES = ("waiting", "connected", "driving", "quiet", "error")
+
+
+def direct_status(host):
+    """What the direct program is doing: {running, state, detail}. One login: SSH is slow on the EV3."""
+    # [t] so this command's own line (and grep's) don't match themselves
+    return parse_direct_status(ssh(host, f"head -1 {DIRECT_STATUS} 2>/dev/null; for d in /proc/[0-9]*; do "
+                                         "grep -q 'powershock-b[t].jar' $d/cmdline 2>/dev/null && echo running && break; done; true",
+                                   timeout=15))
+
+
+def run_direct(host, config, wait_s=40):
+    """Writes the controls, then starts the direct program in place of the receiver. Bluetooth has to
+    be up for the brick to reach the controller (it is when the laptop uses the Bluetooth link)."""
+    import time
+    ssh(host, f"cat > {DIRECT_CFG}.part && mv {DIRECT_CFG}.part {DIRECT_CFG}", stdin=config.encode("ascii"), timeout=20)
+    stop(host)
+    ssh(host, f"rm -f {DIRECT_STATUS}; hciconfig hci0 up 2>/dev/null; cd {PROGRAMS_DIR} && "
+              f"( {LEJOS_BIN}/jrun -jar {DIRECT_JAR} > /tmp/powershock.out 2>&1 & ) ; true", timeout=20)
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if ssh(host, f"test -s {DIRECT_STATUS} && echo yes; true", timeout=15).strip() == "yes":
+            return direct_status(host)
+        time.sleep(1.5)
+    log = ssh(host, "tail -c 600 /tmp/powershock.out 2>/dev/null", timeout=15).strip()
+    return {"ok": False, "error": "The direct program didn't start" + (f": {log}" if log else ".")}
+
+
 # ---------- ports ----------
 
 def ports(host):
@@ -367,6 +477,14 @@ def parse_telemetry(line):
             # " w=-62": the WiFi signal in dBm (brick 0.8 and later)
             elif item.startswith("w="):
                 out["wifi"] = int(item[2:])
+            # " ds=driving", " ds=waiting:112": the controller drives the brick directly (powershock-bt.jar),
+            # and the console only watches; the number is the last error connecting to the controller
+            elif item.startswith("ds="):
+                state, _, err = item[3:].partition(":")
+                if state in DIRECT_STATES:
+                    out["direct"] = state
+                    if err.isdigit() and len(err) <= 4:
+                        out["directErr"] = int(err)
         return out
     except ValueError:
         return None

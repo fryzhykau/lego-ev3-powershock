@@ -104,8 +104,14 @@ class Link:
         self.cal_port = None   # the steering port while its end stops are found: the controls leave it alone
         threading.Thread(target=self._run, daemon=True).start()
 
+    def _direct(self):
+        """The controller drives the brick itself (powershock-bt.jar): this link only watches. Call with the lock held."""
+        return bool(self.sock and (self.telemetry or {}).get("direct") and time.monotonic() - self.telemetry_at < 2.0)
+
     def arm(self, epoch):
         with self.lock:
+            if self._direct():
+                return {"ok": False, "error": "The controller drives the brick directly. Press Back to the laptop on the Controller page to drive from here."}
             if self.sock is None or self.stopping or self.armed or epoch != self.epoch:
                 return {"ok": False, "error": "Motors could not be switched on. Check the link and try again."}
             self.epoch += 1
@@ -382,6 +388,8 @@ class Link:
                 return
             if now - self.fit_since < FIT_SETTLE_S or (self.inp is not None and now - self.inp_at < FIT_IDLE_S):
                 return
+            if (self.telemetry or {}).get("direct"):
+                return  # the brick drives with the controls it was given: changing ours wouldn't reach it
             m = mapping.fit(self.mapper.mapping, motors)
             if m is None:
                 return
@@ -450,6 +458,8 @@ class Link:
                 "rate": round(self.rate),
                 "sent": self.sent,
                 "holding": self.holding and self.sock is not None,
+                "direct": (self.telemetry or {}).get("direct") if self._direct() else None,
+                "directErr": (self.telemetry or {}).get("directErr") if self._direct() else None,
                 "holds": self.holds,
                 "drops": self.drops,
             }
@@ -498,6 +508,7 @@ class Link:
                 quiet = s is not None and t0 - self.telemetry_at > QUIET_S
                 if quiet:
                     res = dict.fromkeys(mapping.PORTS)
+                direct = self._direct()  # the brick only reports: nothing to send
                 hold_starts = quiet and not self.holding
                 if hold_starts:
                     self.holds += 1
@@ -511,7 +522,7 @@ class Link:
                 self.stop(epoch)
             elif s:
                 last_retry = 0.0  # if this link drops, try again at once
-                if (not quiet or hold_starts) and self._send(s, epoch, mapping.line(res)):
+                if not direct and (not quiet or hold_starts) and self._send(s, epoch, mapping.line(res)):
                     window_count += 1
                     with self.lock:
                         self.sent += 1
@@ -1473,6 +1484,39 @@ class Handler(BaseHTTPRequestHandler):
             if self.path not in ("/api/wifi/scan", "/api/wifi/saved"):
                 brick.refresh_soon()
             self._json(r)
+        elif self.path == "/api/direct/controllers":
+            self._json({"ok": True, "controllers": ev3_brick.find_controllers()})
+        elif self.path in ("/api/direct/start", "/api/direct/status", "/api/direct/stop"):
+            host = str(b.get("host", "")).strip()
+            if not host:
+                return self._json({"ok": False, "error": "Find the brick first (Setup page)."})
+            try:
+                if self.path == "/api/direct/status":
+                    return self._json(ev3_brick.direct_status(host))
+                if self.path == "/api/direct/stop":
+                    r = ev3_brick.run(host, "powershock-wifi.jar")  # stops the direct program first
+                    brick.refresh_soon()
+                    return self._json(r)
+                if fake.srv:
+                    return self._json({"ok": False, "error": "Turn Practice off first: this drives the real brick."})
+                mac = ev3_brick.controller_address(b.get("controller"))
+                if not mac:
+                    return self._json({"ok": False, "error": "Enter the controller's address: six pairs like AA:BB:CC:DD:EE:FF."})
+                with link.lock:
+                    m = copy.deepcopy(link.mapper.mapping)
+                    eff = mapping.effective(m["ports"])
+                    steer = [p for p in mapping.PORTS if eff[p].get("mode") == "position"]
+                # where each steering motor stands now, from its centre: the new program counts from there
+                centres = {p: link.tacho(p) for p in steer}
+                link.stop()
+                link.disconnect()  # the receiver goes away; don't keep reconnecting to it
+                r = ev3_brick.run_direct(host, ev3_brick.direct_config(m, mac, centres))
+                if r.get("ok"):
+                    link.connect(host)  # the direct program still sends the brick's status over WiFi
+                brick.refresh_soon()
+                self._json(r)
+            except ev3_brick.BrickError as e:
+                self._json({"ok": False, "error": str(e)})
         elif self.path == "/api/build":
             self._json(build_upload("", str(b.get("host", "")).strip()))
         else:

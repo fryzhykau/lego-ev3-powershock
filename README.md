@@ -30,6 +30,7 @@ DualShock 4 ──Bluetooth/USB──▶ Windows laptop ──WiFi or Bluetooth�
 | Path | DS4 → Windows → console → WiFi/Bluetooth → EV3 | DS4 → EV3 over Bluetooth |
 | EV3 program | `powershock-wifi.jar` (`DS4Receiver`) | `powershock-bt.jar` (`DS4Drive`) |
 | Status | works; tested with a real DS4 and EV3 | untested; many controllers refuse an unpaired host |
+| Uses | your controls, the obstacle brake, the map, the camera | your controls, no WiFi lag; the map and battery still over WiFi, no obstacle brake |
 
 ## You need
 
@@ -242,15 +243,18 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md), which also describes how to 
 
 ## B. Controller straight to the brick (experimental)
 
-1. **Put the controller's address in the code.**
-   - Find the **controller's** Bluetooth address (not the EV3's): Device Manager → Bluetooth → *Wireless Controller* → Properties → Details → *Bluetooth device address*.
-   - Put it in `DS4_MAC` in `ev3/src/powershock/DS4Drive.java`.
-2. **Remove the DS4 from Windows**, or it connects to the laptop instead.
-3. **Turn Bluetooth on** in the leJOS menu.
-4. **Upload and start:** upload as above, run *powershock-bt.jar*, and hold **Share + PS**.
-5. **Read the screen:** it shows `Connected!` or an error number.
-   - `errno 110/111/112/113`: the controller refused the unpaired host. Use A.
+The brick reads the controller itself, with no laptop or WiFi in between, so there's no lag. It drives with your controls from the Driving page. The brick still sends its status to the console over WiFi (battery, ports, motor angles, sensors, signal), so the map and the camera picture keep working; the obstacle brake is off, because the laptop only watches.
+
+1. **Pair the controller with Windows first** (way A), so the console can read its address.
+2. **Switch:** on the Controller page, choose **Straight to the EV3**, then **Find in Windows** and **Drive from the brick**. The console writes your controls to the brick, swaps its program for *powershock-bt.jar* and switches the brick's Bluetooth on. It takes about 30 seconds. Leave the steering straight: it keeps the centre it has now.
+3. **Connect the controller:** turn it off (hold **PS** for about 10 seconds), then hold **Share + PS** until it double-blinks. The page shows when the brick has it.
+4. **Drive:** **Options** switches motors on, **✕** off. If the controller drops, the motors stop and stay off until you press Options again.
+5. **Back:** **Back to the laptop** starts the usual program again; then press **PS** on the controller and it reconnects to the laptop.
+6. **If it fails:** the page shows the brick's last error.
+   - `errno 110/111/112/113`: the controller refused the unpaired brick, or wasn't in pairing mode. Try step 3 again; if it keeps failing, use A.
    - `16` or `98`: leJOS's Bluetooth service holds the channels.
+
+Without the console, start *powershock-bt.jar* from the leJOS menu: put the address in `DS4_MAC` in `ev3/src/powershock/DS4Drive.java` first. It then drives like the tank preset.
 
 ## Development
 
@@ -298,7 +302,7 @@ docs/VISION.md           setting up object recognition: packages, model download
 docs/JOURNEY.md          how the project came about: stages, what worked and what didn't
 ```
 
-Not done yet: light bar and rumble; pairing for variant B, so it reconnects with just the PS button.
+Not done yet: light bar and rumble; pairing for variant B, so it reconnects with just the PS button; the obstacle brake for variant B.
 
 ## Licence
 

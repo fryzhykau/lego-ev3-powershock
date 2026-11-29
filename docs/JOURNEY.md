@@ -513,6 +513,15 @@ The hardest problems so far, grouped by where they came from.
 - **A stall isn't a drop:** most stalls end by themselves within a couple of seconds. Now the console pauses the motors after 0.6 s of silence and sends nothing that could queue up and arrive late, then carries on when the brick answers. Only 3 s of silence counts as a lost link.
 - **The newest connection wins:** the brick serves each connection on its own thread, and the newest one that sends a command takes over. A connection that only looks (a scan) sends nothing, so it can't steal the link.
 
+## A switch to drive from the brick
+
+- **Why:** weak WiFi made driving lag. The controller already talked Bluetooth, so the brick could read it itself, with no laptop in between.
+- **The old direct driver** only knew a fixed tank mix, and its address had to be typed into the Java code. Now the console finds the address in Windows (the DualShock's Bluetooth device id), writes your controls to the brick, and swaps the program with one button.
+- **The same controls on both:** the controls mapping was ported to Java. A check fed thousands of random stick positions through the Python and Java versions and compared them tick by tick.
+- **Safety kept:** motors start off (Options on, ✕ off) and a dropped controller switches them off, as a dropped link does on the laptop. There's no obstacle brake on the brick: that's the trade for no lag.
+- **Still watching over WiFi:** the controls travel over Bluetooth, and the brick's status still goes to the laptop over WiFi, with the controller's state added. A late status line costs nothing, while a late command is what made driving lag, so the map and battery keep working without bringing the lag back.
+- **Not known yet:** whether the controller accepts a brick it isn't paired with.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

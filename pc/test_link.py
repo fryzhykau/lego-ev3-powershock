@@ -211,6 +211,50 @@ class LinkTest(unittest.TestCase):
                 got += s.recv(4096)
             self.assertTrue(got.startswith(b"V "))
 
+    def test_a_brick_driven_by_its_controller_is_only_watched(self):
+        # the direct program: status lines with the controller's state, and nothing it reads moves a motor
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        old, c.EV3_PORT = c.EV3_PORT, srv.getsockname()[1]
+        got, stop = [], threading.Event()
+        line = b"T 7.9 0.2 0.0 A=125:7h B=125:7h C=126:126 D=125:8h 1=126:126 2=126:126 3=126:126 4=126:126 mB=0:0:0:- ds=driving\n"
+
+        def brick():
+            conn, _ = srv.accept()
+            conn.settimeout(0.05)
+            conn.sendall(b"V 0.8.0\n")
+            while not stop.is_set():
+                conn.sendall(line)
+                try:
+                    got.append(conn.recv(4096))
+                except socket.timeout:
+                    pass
+                time.sleep(0.1)
+            conn.close()
+
+        t = threading.Thread(target=brick, daemon=True)
+        t.start()
+        try:
+            self.assertTrue(self.link.connect("127.0.0.1"))
+            deadline = time.monotonic() + 2
+            while self.link.status()["direct"] != "driving" and time.monotonic() < deadline:
+                time.sleep(0.05)
+            st = self.link.status()
+            self.assertEqual(st["direct"], "driving")
+            r = self.link.arm(st["epoch"])
+            self.assertFalse(r["ok"])
+            self.assertIn("Back to the laptop", r["error"])
+            before = b"".join(got)
+            time.sleep(0.6)
+            self.assertEqual(b"".join(got), before, "the console sends nothing while the controller drives")
+            self.assertTrue(self.link.status()["connected"])
+        finally:
+            stop.set()
+            t.join(2)
+            srv.close()
+            c.EV3_PORT = old
+
     def test_silent_brick_is_dropped(self):
         # a server that accepts but never sends status lines
         srv = socket.socket()

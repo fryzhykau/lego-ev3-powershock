@@ -137,3 +137,13 @@ ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa -
 - **"The model file isn't the one PowerShock expects":** the download was damaged or is another version. Run `python pc/tools/get_model.py` again; it checks the SHA-256 checksum before keeping a file.
 - **No boxes:** the model knows 80 everyday kinds of thing (the COCO set), not LEGO parts, walls or doors. It needs a sharp, well-lit picture; fast turns blur it.
 - **"Too many camera views are open":** recognition uses one of the console's three video connections to the Pi. Close the camera's own window or another console tab.
+
+## Driving from the brick (controller straight to the EV3)
+
+- **"Waiting for the controller" doesn't change:** turn the controller off (hold **PS** for about 10 seconds), then hold **Share + PS** until it flashes in quick double blinks. It only accepts a new connection in pairing mode, and pairing mode ends after about a minute.
+- **An errno in the last try:** 110, 112 or 113 mostly mean the controller wasn't in pairing mode yet; 111 that it refused the brick. Some controllers never accept a device they aren't paired with: then drive through the laptop.
+- **"Can't reach the brick":** the switch needs the brick's address (Bluetooth or WiFi) and SSH, as uploading does.
+- **No battery or map while driving from the brick:** they come over WiFi, so the brick needs its WiFi dongle and network. Over the brick's own Bluetooth network (10.0.1.1) the status may not get through while the controller uses the same radio. Driving isn't affected.
+- **Nothing moves:** press **Options**: motors start off, and a dropped controller switches them off again.
+- **Steering is off centre:** the direct program takes the steering's centre from where it stood when it started. Straighten the wheels on the laptop first, or press **Back to the laptop** and switch again.
+- **The controller doesn't come back to the laptop:** after **Back to the laptop**, press **PS** once. If it still goes to the brick, the direct program is still running: press ESCAPE on the brick.

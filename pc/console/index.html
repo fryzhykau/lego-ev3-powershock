@@ -1092,6 +1092,16 @@
   .steps li.done .tick { border-color: var(--go); background: var(--go); }
   .steps li.done .tick::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
   .steps li.now .tick { border-color: var(--panel); }
+  .direct { display: grid; gap: 12px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-s); background: var(--soft); }
+  .dirstate { display: grid; grid-template-columns: 8px 1fr; gap: 10px; align-items: start; font-size: 13.5px; }
+  .dirstate .dot { margin-top: 6px; }
+  .dirstate .muted { font-size: 12.5px; margin-top: 2px; }
+  .field.dirmac { grid-template-columns: 1fr; gap: 4px; }
+  .dirmacrow { display: flex; gap: 10px; align-items: center; }
+  .dirmacrow input { font-family: ui-monospace, Consolas, monospace; letter-spacing: .02em; max-width: 220px; }
+  .dirbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .direct .note { margin-top: 0; }
+  .direct .note:empty { display: none; }
   .steps .what { font-weight: 600; } .steps .how { color: var(--muted); font-size: 13px; } .steps .btn { margin-top: 6px; }
   .nets, .devices { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; max-height: 300px; overflow: auto; }
   .nets button, .devices button { width: 100%; display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 7px 10px; text-align: left; background: var(--soft); border: 1px solid transparent; border-radius: var(--r-s); cursor: pointer; }
@@ -1439,12 +1449,20 @@
               </ul>
             </details>
             <div id="pair-ev3" class="hidden">
-              <p class="help" style="margin-bottom:8px">Experimental: no laptop needed while driving, but untested, and some controllers refuse it. Uses the <b>powershock-bt.jar</b> program.</p>
-              <ol class="steps">
-                <li class="now"><span class="tick"></span><div><div class="what">Find the controller's address</div><div class="how">Pair it with Windows once (other tab), then Device Manager → Bluetooth → Wireless Controller → Properties → Details → <b>Bluetooth device address</b>. Put it in <code>DS4_MAC</code> in <code>DS4Drive.java</code> and upload.</div></div></li>
-                <li class="now"><span class="tick"></span><div><div class="what">Remove it from Windows</div><div class="how">Otherwise it connects to the laptop instead of the brick.</div></div></li>
-                <li class="now"><span class="tick"></span><div><div class="what">Start powershock-bt.jar on the brick</div><div class="how">Bluetooth must be on in the leJOS menu. The screen shows <b>Share+PS to pair</b>.</div></div></li>
-                <li class="now"><span class="tick"></span><div><div class="what">Hold Share + PS</div><div class="how">Every time, until the brick screen says <b>Connected!</b>. An error with a number (errno) means the controller refused; stay with the laptop route.</div></div></li>
+              <p class="help" style="margin-bottom:8px">The brick reads the controller itself, with no laptop or WiFi in between, so there's no lag. It drives with your controls from the Driving page. The brick still sends its battery, sensors and motor angles here over WiFi, so the map keeps working, but the obstacle brake is off. Experimental: some controllers refuse a brick they aren't paired with.</p>
+              <div class="direct">
+                <div class="dirstate" id="dirState" aria-live="polite"><span class="dot" id="dirDot"></span><div><b id="dirTitle">Driving from this laptop</b><div class="muted" id="dirBody"></div></div></div>
+                <label class="field dirmac"><span>Controller address</span>
+                  <span class="dirmacrow"><input type="text" id="dirMac" spellcheck="false" autocomplete="off" placeholder="AA:BB:CC:DD:EE:FF" aria-describedby="dirMacHint"><button class="link" id="dirFind">Find in Windows</button></span>
+                  <span class="help" id="dirMacHint">The DualShock's Bluetooth address, read from Windows once it's paired with this laptop.</span></label>
+                <div class="dirbtns"><button class="btn go" id="dirStart">Drive from the brick</button><button class="btn dark hidden" id="dirStop">Back to the laptop</button></div>
+                <p class="note" id="dirNote"></p>
+              </div>
+              <ol class="steps" id="dirSteps">
+                <li class="now"><span class="tick"></span><div><div class="what">Press Drive from the brick</div><div class="how">The brick swaps its program (about 30 seconds) and switches Bluetooth on. Leave the wheels straight: steering keeps the centre it has now.</div></div></li>
+                <li class="now"><span class="tick"></span><div><div class="what">Turn the controller off, then hold Share + PS</div><div class="how">Hold <b>PS</b> for about 10 seconds until the light bar goes dark. Then hold <b>Share</b> and <b>PS</b> until it flashes in quick double blinks. The brick finds it within a few seconds.</div></div></li>
+                <li class="now"><span class="tick"></span><div><div class="what">Press Options to switch motors on</div><div class="how"><b>✕</b> switches them off again. If the controller drops, the motors stop and stay off until you press Options.</div></div></li>
+                <li class="now"><span class="tick"></span><div><div class="what">Coming back</div><div class="how">Press <b>Back to the laptop</b>, then <b>PS</b> on the controller: it reconnects to this laptop, which it's still paired with. ESCAPE on the brick also ends the direct program.</div></div></li>
               </ol>
             </div>
             </div>
@@ -2421,7 +2439,112 @@ $("pairTabs").addEventListener("click", (e) => {
   document.querySelectorAll("#pairTabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
   ["bt", "usb", "ev3"].forEach((t) => $("pair-" + t).classList.toggle("hidden", b.dataset.t !== t));
   $("pairTrouble").classList.toggle("hidden", b.dataset.t === "ev3");
+  if (b.dataset.t === "ev3") pollDirect();
 });
+
+// ---------- driving straight from the controller (powershock-bt.jar on the brick) ----------
+// The brick only answers over SSH here, which is slow on the EV3: one look when the tab opens,
+// then a look every few seconds only while the direct program runs.
+S.direct = null; S.directHost = localStorage.getItem("directHost") || ""; S.directBusy = false;
+const DIRECT = {
+  starting: ["warn", "Starting on the brick"],
+  waiting: ["warn", "Waiting for the controller"],
+  connected: ["go", "Controller connected to the brick"],
+  driving: ["go", "Driving from the brick"],
+  quiet: ["warn", "The controller went quiet"],
+  error: ["bad", "The direct program can't drive"],
+  stopped: ["", "Driving from this laptop"],
+};
+$("dirMac").value = localStorage.getItem("ds4mac") || "";
+const directHost = () => S.directHost || brickHost();
+const directDetail = (st, err) => ({
+  waiting: "Hold Share + PS on the controller." + (err ? ` Last try: errno ${err}.` : ""),
+  connected: "Controller connected. Press Options to switch motors on.",
+  driving: "Motors on. ✕ switches them off.",
+  quiet: "The controller went quiet: motors off.",
+})[st] || "";
+// the direct program still sends the brick's status over WiFi, with the controller's state in it
+function directFromLink(L) {
+  if (L && L.connected && L.direct) {
+    S.direct = { running: true, live: true, state: L.direct, detail: directDetail(L.direct, L.directErr) + " Battery, map and sensors still come over WiFi." };
+    drawDirect();
+  } else if (S.direct && S.direct.live) {
+    S.direct = { ...S.direct, live: false };  // the status stopped: ask the brick itself what's running
+    pollDirect();
+  }
+}
+function drawDirect() {
+  const d = S.direct, on = !!(d && d.running), st = on ? d.state : "stopped";
+  const [cls, title] = DIRECT[st] || DIRECT.stopped;
+  $("dirDot").className = "dot " + cls;
+  $("dirTitle").textContent = title;
+  $("dirBody").textContent = on ? (d.detail || "") : "The controller drives through this laptop.";
+  $("dirStart").classList.toggle("hidden", on);
+  $("dirStop").classList.toggle("hidden", !on);
+  $("dirMac").disabled = on;
+  const n = !on ? 0 : st === "driving" ? 3 : st === "connected" ? 2 : 1;
+  [...$("dirSteps").children].forEach((li, i) => { li.className = i < n ? "done" : "now"; });
+}
+async function pollDirect() {
+  const h = directHost();
+  if (!h || (S.fake && S.fake.running)) { S.direct = null; drawDirect(); return; }
+  try {
+    const r = await api("/api/direct/status", { host: h }, 20000);
+    if (r.ok && !S.directBusy && !(S.direct && S.direct.live)) S.direct = r;
+  } catch (e) {}
+  drawDirect(); drawNext();
+}
+let directAt = 0;
+setInterval(() => {
+  if (!S.direct || !S.direct.running || S.direct.live || S.directBusy) return;
+  const seen = shownPage === "controller" && !$("pair-ev3").classList.contains("hidden") && !document.hidden;
+  if (Date.now() - directAt < (seen ? 3000 : 15000)) return;
+  directAt = Date.now(); pollDirect();
+}, 1000);
+async function findController() {
+  setNote("dirNote", "Asking Windows…");
+  const r = await api("/api/direct/controllers", {});
+  const c = (r && r.controllers) || [];
+  if (!c.length) return setNote("dirNote", "No DualShock 4 is paired with this laptop. Pair it on the Bluetooth tab first, or type its address.", "bad");
+  $("dirMac").value = c[0]; localStorage.setItem("ds4mac", c[0]);
+  setNote("dirNote", c.length > 1 ? `Found ${c.length} controllers and chose the first. Type another address to use that one.` : "Found your controller.", "ok");
+}
+$("dirFind").addEventListener("click", () => busy($("dirFind"), findController));
+$("dirMac").addEventListener("change", () => localStorage.setItem("ds4mac", $("dirMac").value.trim()));
+$("dirStart").addEventListener("click", () => busy($("dirStart"), async () => {
+  const h = brickHost();
+  if (!h) return setNote("dirNote", "Connect to the brick first, on the Setup page.", "bad");
+  if (!$("dirMac").value.trim()) await findController();
+  const mac = $("dirMac").value.trim();
+  if (!mac) return;
+  stopAll("Motors switched off: the brick is driving from the controller.");
+  S.directHost = h; localStorage.setItem("directHost", h); S.directBusy = true;
+  setNote("dirNote", "Swapping the brick's program. The EV3 takes about 30 seconds to start Java…");
+  try {
+    const r = await api("/api/direct/start", { host: h, controller: mac });
+    if (r.ok) { S.direct = r; setNote("dirNote", "Running on the brick. Now turn the controller off, then hold Share + PS.", "ok"); }
+    else setNote("dirNote", /can't log in|didn't answer/.test(r.error || "") ? "Can't reach the brick, so nothing changed. Is it switched on?" : r.error || "The direct program didn't start.", "bad");
+  } catch (e) { setNote("dirNote", "The console didn't answer. Check it's still running.", "bad"); }
+  finally { S.directBusy = false; }
+  drawDirect(); drawNext(); pollBrick();
+}));
+$("dirStop").addEventListener("click", () => busy($("dirStop"), async () => {
+  const h = directHost();
+  S.directBusy = true;
+  setNote("dirNote", "Starting PowerShock on the brick again. About 30 seconds…");
+  try {
+    const r = await api("/api/direct/stop", { host: h });
+    if (r.ok) {
+      S.direct = null; S.directHost = ""; localStorage.removeItem("directHost");
+      await connectTo(h);
+      setNote("dirNote", "Back on the laptop. Press PS on the controller to reconnect it here.", "ok");
+    } else setNote("dirNote", r.error || "PowerShock didn't start. Try Start on the Setup page.", "bad");
+  } catch (e) { setNote("dirNote", "The console didn't answer. Check it's still running.", "bad"); }
+  finally { S.directBusy = false; }
+  drawDirect(); drawNext(); pollBrick();
+}));
+drawDirect();
+if (S.directHost) pollDirect();  // the page was reloaded while the brick drove by itself
 const DS_MODELS = { 0x05c4: "DualShock 4, first version (CUH-ZCT1)", 0x09cc: "DualShock 4, second version (CUH-ZCT2, light bar shows through the touchpad)", 0x0ba0: "Sony wireless adapter for DualShock 4", 0x0ce6: "DualSense", 0x0df2: "DualSense Edge" };
 S.hid = null;
 const hidSupported = !!navigator.hid;
@@ -2578,6 +2701,7 @@ function padStatus(gp) {
   const b = S.bt || {}, win = (b.pads || [])[0];
   if (gp) return { state: "ready", via: (win && win.via) || (S.hid && S.hid.link) || "" };
   if (win) return { state: "press", win };
+  if (S.direct && S.direct.running) return { state: "onbrick" };  // not asleep: on the brick, and pressing PS would take it back
   if (b.padPaired || S.padLost) return { state: "asleep" };
   if (b.loading || !S.bt) return { state: "checking" };
   return { state: "unpaired" };
@@ -2595,6 +2719,7 @@ function drawPadState(st) {
     ready: ["DualShock 4 is ready", `Connected${st.via ? " over " + esc(st.via) : ""}${b ? ` · battery ${b.pct}%` : ""}. Move a stick and watch the Sticks card.`],
     press: ["Press any button on the controller", `It's connected to Windows over ${esc(st.win ? st.win.via : "Bluetooth")}, but a browser only lets a page use a controller after a button press. <b>✕</b> is fine.`],
     asleep: ["The controller is asleep", "<b>Press the PS button once</b>: the small round button in the middle, between the sticks. The light bar comes on and it reconnects to this laptop by itself in a few seconds."],
+    onbrick: ["The controller drives the brick directly", "This laptop doesn't see it meanwhile. <b>Back to the laptop</b> below brings it back here."],
   }[st.state];
   if (!T) return;
   const key = st.state + T[1];
@@ -2921,6 +3046,7 @@ $("nextBtn").addEventListener("click", () => nextAction && busy($("nextBtn"), ne
 function drawNext() {
   const L = S.link || {}, bt = S.bt || {}, d = S.brick && S.brick.details;
   if (S.consoleDown) return nextStep("bad", "!", "The console has stopped", "Start it again on this laptop (python pc\\ev3_console.py), then reload this page. The brick stops its motors by itself.");
+  if (S.direct && S.direct.running) return nextStep("go", "◎", "Driving from the brick", "The controller talks to the brick directly. Options switches motors on, ✕ off." + (S.direct.live ? " Battery, map and sensors still come over WiFi." : "") + " Go back to the laptop on the Controller page.", "Open Controller", async () => { location.hash = "controller"; });
   if (S.fake && S.fake.running) {
     if (!L.connected) return nextStep("", "…", "Connecting to the practice brick", "");
     if (!S.armed) return nextStep("go", "▶", "Ready to practise", S.disarmWhy || "Turn motors on, then drive with the controller or keyboard.", "Turn motors on", armMotors);
@@ -3347,7 +3473,7 @@ function drawPad(p) {
     const v = sent[x], pct = outPct(x, v), w = Math.abs(pct) / 2, left = pct >= 0 ? 50 : 50 - w;
     return `<div class="get ${pct ? "" : "idle"}"><span><b>${x}</b> ${esc((roleOf(x) || "").replace(/ \(.*\)/, ""))}</span><span class="bar"><i style="left:${left}%;width:${w}%"></i></span><span class="val">${outText(v)}</span></div>`;
   }).join("") : '<p class="muted">No ports mapped. Set them up on the Driving page.</p>');
-  $("getWhy").textContent = !L.connected ? "Not connected to the brick." : L.holding ? "The brick isn't answering, so the motors are paused. Driving goes on when it answers; the link drops after 3 s." : !S.armed ? (S.disarmWhy || "Motors are off. Turn them on to drive.") : q.btn.circle ? "◯ held: handbrake, the drive motors brake and steering still works." : `Speed limit ${speed}%.` + (boostAxis !== "none" ? ` Hold ${boostAxis} for more.` : "");
+  $("getWhy").textContent = !L.connected ? "Not connected to the brick." : L.direct ? "The controller drives the brick directly; this laptop only watches." : L.holding ? "The brick isn't answering, so the motors are paused. Driving goes on when it answers; the link drops after 3 s." : !S.armed ? (S.disarmWhy || "Motors are off. Turn them on to drive.") : q.btn.circle ? "◯ held: handbrake, the drive motors brake and steering still works." : `Speed limit ${speed}%.` + (boostAxis !== "none" ? ` Hold ${boostAxis} for more.` : "");
   // glow the sockets that are being driven
   document.querySelectorAll(".sock").forEach((el) => el.classList.toggle("active", !!outPct(el.dataset.p, sent[el.dataset.p]) && !!plugged(el.dataset.p)));
 }
@@ -3395,6 +3521,7 @@ async function pollLinkOnce() {
     setArmed(false);
   }
   S.link = s.link; S.fake = s.fake; S.app = s.app;
+  directFromLink(L);
   if (S.mapProfile !== practice || !S.mapDraft) {
     clearTimeout(saveTimer); saveTimer = null;
     S.mapProfile = practice;
@@ -3430,7 +3557,8 @@ async function pollLinkOnce() {
     S.mapSeen = srv; S.mapNext = null;
     if (JSON.stringify(S.mapDraft) !== srv) { S.mapDraft = structuredClone(L.mapping); drawControls(true); }
   }
-  if (L.connected && L.holding) { $("sbLinkDot").className = "dot warn"; $("sbLink").innerHTML = `<b>Weak link</b> <span class="opt">motors paused</span>`; }
+  if (L.connected && L.direct) { $("sbLinkDot").className = "dot go"; $("sbLink").innerHTML = `<b>Controller on the brick</b> <span class="opt">watching over ${esc(L.via || "WiFi")}</span>`; }
+  else if (L.connected && L.holding) { $("sbLinkDot").className = "dot warn"; $("sbLink").innerHTML = `<b>Weak link</b> <span class="opt">motors paused</span>`; }
   else if (L.connected) { $("sbLinkDot").className = "dot go"; $("sbLink").innerHTML = `<b>${practice ? "Practice" : esc(L.via || "Connected")}</b> <span class="opt">${esc(practice ? "" : L.host)}</span>`; }
   else if (L.want && !practice && brickState() === "unreachable") { $("sbLinkDot").className = "dot bad"; $("sbLink").innerHTML = `Brick not reachable, still trying <span class="opt">${esc(L.host)}</span>`; }
   else if (L.want) { $("sbLinkDot").className = "dot warn"; $("sbLink").textContent = `Reconnecting to ${practice ? "practice brick" : L.host}`; }
