@@ -687,6 +687,7 @@
   #armRange { width: 96px; margin: 0; accent-color: var(--stop); cursor: pointer; }
   #sbArmItem .armico { width: 16px; height: 16px; flex: none; color: var(--muted); } #sbArmItem.on .armico { color: var(--stop); }
   #armRange:focus-visible { outline: 2px solid var(--panel); outline-offset: 3px; border-radius: 4px; }
+  #armRange:disabled { cursor: not-allowed; opacity: .4; } #sbArmItem.locked .armico, #sbArmItem.locked #sbArm { opacity: .55; }
   #sbPadItem .kb, #sbPadItem.kbd .gp { display: none; } #sbPadItem.kbd .kb { display: block; }
   #sbPadItem .chev { width: 12px; height: 12px; flex: none; color: var(--muted); transition: transform .15s; }
   #sbPadItem[aria-expanded="true"] .chev { transform: rotate(180deg); }
@@ -3333,6 +3334,21 @@ function drawArm() {
   r.value = v; r.style.setProperty("--fill", v + "%");
   r.setAttribute("aria-valuetext", S.armed ? `On, speed limit ${v}%` : "Off");
   $("sbArm").textContent = S.armed ? v + "%" : "Off"; $("sbArmItem").classList.toggle("on", S.armed);
+  drawArmGate();
+}
+// The slider only works when it can switch the motors on: a link to the brick (or the practice
+// brick) that this laptop drives. Otherwise sliding it would only change the saved speed limit.
+// Never while the motors are on: sliding it left must always be able to switch them off.
+const ARM_TITLE = "Motors: slide right to switch them on at that speed limit, all the way left for off. Space or Esc stops everything.";
+function drawArmGate() {
+  const L = S.link;
+  const why = S.consoleDown ? "The console has stopped." : !L || !L.connected ? "Connect to the brick first." : L.direct ? "The controller drives the brick directly. Back to the laptop is on the Controller page." : "";
+  const off = !!why && !S.armed && !S.armPending;
+  const r = $("armRange");
+  if (r.disabled !== off) r.disabled = off;
+  $("sbArmItem").classList.toggle("locked", off);
+  const title = off ? `Motors: ${why}` : ARM_TITLE;
+  if ($("sbArmItem").title !== title) $("sbArmItem").title = title;
 }
 // The slider sets the speed limit (the Driving page's Normal speed) and switches the motors on;
 // all the way left switches them off.
@@ -3511,6 +3527,7 @@ async function pollLinkOnce() {
       for (const f of [drawPorts, drawFacts, drawProgram, drawNext, drawBrake]) { try { f(); } catch (err) {} }
       try { syncCam(); } catch (err) {}
     }
+    drawArmGate();
     return;
   }
   S.consoleDown = false;
@@ -3522,6 +3539,7 @@ async function pollLinkOnce() {
   }
   S.link = s.link; S.fake = s.fake; S.app = s.app;
   directFromLink(L);
+  drawArmGate();
   if (S.mapProfile !== practice || !S.mapDraft) {
     clearTimeout(saveTimer); saveTimer = null;
     S.mapProfile = practice;
