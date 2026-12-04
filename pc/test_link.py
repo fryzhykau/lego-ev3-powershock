@@ -153,6 +153,19 @@ class LinkTest(unittest.TestCase):
             self.assertIsNone(self.link.inp)
         self.assertTrue(self.link.set_input(go, epoch=self.link.arm(self.link.status()["epoch"])["epoch"]))
 
+    def test_a_dropped_link_and_a_chosen_disconnect_say_so(self):
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        self.link.arm(self.link.status()["epoch"])
+        with self.link.lock:
+            s = self.link.sock
+            self.link._lost("timed out")  # the brick went away while wanted
+        s.close()
+        self.assertEqual(self.link.status()["stopWhy"], "the link to the brick dropped")
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        self.link.arm(self.link.status()["epoch"])
+        self.link.disconnect()
+        self.assertEqual(self.link.status()["stopWhy"], "the console disconnected from the brick")
+
     def drive_until(self, epoch, done, limit):
         """Keeps the controls held forward, like the page, until done() or the time limit."""
         deadline = time.monotonic() + limit

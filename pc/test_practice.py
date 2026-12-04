@@ -2,6 +2,7 @@
 import http.client
 import json
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -68,6 +69,34 @@ class PracticeProfileTest(unittest.TestCase):
             self.assertTrue(self.request("fake", {"on": True})["ok"])
             self.assertEqual(self.request("mapping")["mapping"]["name"], "practice")
             self.assertEqual(self.request("map")["robot"]["wheel"], 83)
+
+    def test_the_page_learns_why_the_motors_went_off(self):
+        self.assertTrue(self.request("fake", {"on": True})["ok"])
+
+        def arm():
+            r = self.request("arm", {"practice": True, "epoch": self.request("status")["link"]["epoch"]})
+            self.assertTrue(r["ok"])
+            self.assertIsNone(self.request("status")["link"]["stopWhy"])  # switching on forgets the last reason
+            return r["epoch"]
+
+        arm()
+        self.request("stop", {"why": "✕ pressed on the controller"})
+        self.assertEqual(self.request("status")["link"]["stopWhy"], "✕ pressed on the controller")
+        arm()
+        self.request("stop", {"why": "x" * 500})
+        self.assertEqual(len(self.request("status")["link"]["stopWhy"]), 120)
+        arm()
+        self.request("stop", {"why": {"not": "text"}})  # a closing page's beacon, or anything odd, gets the default
+        self.assertEqual(self.request("status")["link"]["stopWhy"], "a console page was closed or reloaded")
+        self.request("stop", {"why": "a second stop"})  # already off: the first reason stands
+        self.assertEqual(self.request("status")["link"]["stopWhy"], "a console page was closed or reloaded")
+
+        epoch = arm()  # then no input at all, as from a page in the background
+        time.sleep(c.INPUT_STALE_S + 0.3)
+        r = self.request("input", {"practice": True, "epoch": epoch, "lx": 0, "ly": 0, "rx": 0, "ry": 0, "l2": 0, "r2": 0})
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["rearm"])
+        self.assertIn("no driving input", r["why"])
 
     def test_copy_controls_is_explicit_and_leaves_geometry_and_calibration_alone(self):
         self.assertFalse(self.request("fake/copy-controls", {})["ok"])

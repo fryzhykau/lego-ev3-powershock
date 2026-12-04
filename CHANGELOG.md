@@ -24,6 +24,7 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 
 ### Changed
 - **The motor slider in the top bar is greyed out until it can switch the motors on:** with no link to the brick, with the console stopped, or while the controller drives the brick directly. Its tooltip says why. Before, sliding it snapped back to Off and quietly changed the saved speed limit. Once the motors are on it always works, so sliding it left can switch them off.
+- **When the motors switch off, the page says why:** a short note under the slider names the cause, such as ✕ or Options on the controller, Space or Esc, the page losing focus, the link dropping, or no driving input reaching the console for 0.3 s. The next-step panel and the slider's tooltip keep the full reason. Before, every cause showed the same "Motors stopped".
 - **The Driving tab** has a steering wheel icon.
 - **The live map takes a fifth less room** on screens 1280 px wide or less, like the other 3D views.
 - **New screenshots in the README** for every page, including the Pi page, the robot size form, and the brick's details on Setup.

@@ -90,6 +90,7 @@ class Link:
         self.inp_at = 0.0
         self.epoch = 0  # changes on Stop, re-arm and disconnect
         self.armed = False
+        self.stop_why = None  # why the motors last went off, for the page: it may not have asked
         self.out = {}
         self.sent = 0
         self.rate = 0.0
@@ -116,6 +117,7 @@ class Link:
                 return {"ok": False, "error": "Motors could not be switched on. Check the link and try again."}
             self.epoch += 1
             self.armed = True
+            self.stop_why = None
             self.inp_at = time.monotonic()
             return {"ok": True, "epoch": self.epoch}
 
@@ -142,6 +144,8 @@ class Link:
         """The link dropped (call with the lock held): forget the input, so nothing drives on reconnect."""
         if self.sock is not None and self.want:
             self.drops += 1
+        if self.armed:
+            self.stop_why = "the link to the brick dropped" if self.want else "the console disconnected from the brick"
         self.sock, self.error = None, err
         self.holding = False
         self._disarm()
@@ -149,10 +153,12 @@ class Link:
         if self.on_lost:
             self.on_lost()
 
-    def stop(self, epoch=None):
+    def stop(self, epoch=None, why="Stop pressed"):
         with self.lock:
             if epoch is not None and (not self.armed or epoch != self.epoch):
                 return None
+            if self.armed:
+                self.stop_why = why
             self._disarm()
             self.stopping = True
             s, epoch = self.sock, self.epoch
@@ -447,6 +453,7 @@ class Link:
                 "moved": self.moved,
                 "epoch": self.epoch,
                 "armed": self.armed,
+                "stopWhy": self.stop_why,
                 "practice": self.practice,
                 "telemetry": self.telemetry if self.sock and time.monotonic() - self.telemetry_at < 2.0 else None,
                 # per port: ["s", pct] or ["p", deg, speed] or null
@@ -519,7 +526,7 @@ class Link:
             # top speed against the battery, learned from driving straight at full power
             self.cal.observe(power, straight, self.world.speed, volts, t0)
             if expired:
-                self.stop(epoch)
+                self.stop(epoch, "no driving input from the page for 0.3 s: it was busy, in the background, or closed")
             elif s:
                 last_retry = 0.0  # if this link drops, try again at once
                 if not direct and (not quiet or hold_starts) and self._send(s, epoch, mapping.line(res)):
@@ -1340,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
             inp["hand"] = bool(b.get("hand"))  # handbrake: the drive motors brake, steering stays
             inp["pad"] = b.get("src", "pad") == "pad"  # calibration is for the real controller only
             ok = drive.set_input(inp, epoch)
-            return self._json({"ok": ok, "rearm": not ok})
+            return self._json({"ok": ok, "rearm": not ok, "why": None if ok else drive.stop_why})
         elif self.path == "/api/mapping":
             try:
                 m = mapping.validate(b.get("mapping"))
@@ -1366,7 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
             ok = all([drive.send_line(x, epoch) for x in lines])
             self._json({"ok": ok, "error": None if ok else "Turn motors on first.", "ports": [x.split()[1] for x in lines]})
         elif self.path == "/api/stop":
-            self._json({"ok": True, "epoch": drive.stop(), "practice": drive.practice})
+            why = b.get("why")
+            why = why.strip()[:120] if isinstance(why, str) and why.strip() else "a console page was closed or reloaded"
+            self._json({"ok": True, "epoch": drive.stop(why=why), "practice": drive.practice})
         elif self.path == "/api/connect":
             host = str(b.get("host", "")).strip()
             if not host:
@@ -1410,7 +1419,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/calibration/steer":
             self._json(drive.calibrate_steer(epoch))
         elif self.path == "/api/calibration/stop":
-            drive.stop()
+            drive.stop(why="the calibration was stopped")
             self._json({"ok": True})
         elif self.path == "/api/calibration/turn":
             action, side = str(b.get("action", "")), b.get("side")
@@ -1467,7 +1476,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/brick/run":
                     r = ev3_brick.run(host, "powershock-wifi.jar")
                 elif self.path == "/api/brick/stop":
-                    link.stop()
+                    link.stop(why="PowerShock was stopped on the brick")
                     r = ev3_brick.stop(host)
                 elif self.path == "/api/wifi/scan":
                     r = {"ok": True, "networks": ev3_brick.wifi_scan(host)}
@@ -1508,7 +1517,7 @@ class Handler(BaseHTTPRequestHandler):
                     steer = [p for p in mapping.PORTS if eff[p].get("mode") == "position"]
                 # where each steering motor stands now, from its centre: the new program counts from there
                 centres = {p: link.tacho(p) for p in steer}
-                link.stop()
+                link.stop(why="the brick is driving from the controller")
                 link.disconnect()  # the receiver goes away; don't keep reconnecting to it
                 r = ev3_brick.run_direct(host, ev3_brick.direct_config(m, mac, centres))
                 if r.get("ok"):

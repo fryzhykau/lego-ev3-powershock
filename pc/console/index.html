@@ -699,6 +699,11 @@
   .srcmenu button[aria-checked="true"] { background: var(--soft); box-shadow: inset 3px 0 0 var(--go); }
   .srcmenu button span { display: grid; gap: 1px; } .srcmenu small { font-size: 12px; color: var(--muted); }
   .srcmenu a { display: block; margin: 4px 8px; font-size: 13px; }
+  /* why the motors just went off, under the slider: it may not have been the user's doing */
+  .offnote { position: fixed; inset: auto; margin: 0; max-width: min(340px, calc(100vw - 16px)); box-sizing: border-box; padding: 8px 12px;
+    border: 1px solid var(--edge); border-left: 3px solid var(--stop); border-radius: 8px; background: var(--face); color: var(--ink);
+    font-size: 13px; line-height: 1.35; box-shadow: 0 12px 32px #0006; pointer-events: none; }
+  .offnote b { color: var(--stop); font-weight: 650; }
   @media (prefers-reduced-motion: reduce) { #sbPadItem .chev { transition: none; } }
   .pairdone > span:not(.dot) { flex: 1 1 0; min-width: 0; }
   /* stick calibration and feel */
@@ -1169,6 +1174,7 @@
   <div class="grow"></div>
   <button id="stopBtn" class="stop" title="Stops every motor at once, including test runs. Keyboard: Space or Esc." aria-label="Stop all motors"><span class="sq"></span><span>Stop<span class="long"> motors</span></span><kbd>Space</kbd></button>
 </header>
+<div id="offNote" class="offnote" popover="manual" role="status"></div>
 <div id="srcMenu" class="srcmenu" popover role="menu" aria-label="Drive with">
   <p class="mh">Drive with</p>
   <button role="menuitemradio" data-src="pad" aria-checked="true"><svg class="pad-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 3.9 3.1l.9 4.3a2.3 2.3 0 0 1-4 1.9L15.6 15H8.4l-2.2 2.3a2.3 2.3 0 0 1-4-1.9l.9-4.3A4 4 0 0 1 7 8z"/><path d="M7.5 10.5v3M6 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="12.8" r=".6" fill="currentColor"/></svg><span><b>Controller</b><small id="srcPadNote">No controller yet</small></span></button>
@@ -2518,7 +2524,7 @@ $("dirStart").addEventListener("click", () => busy($("dirStart"), async () => {
   if (!$("dirMac").value.trim()) await findController();
   const mac = $("dirMac").value.trim();
   if (!mac) return;
-  stopAll("Motors switched off: the brick is driving from the controller.");
+  stopAll("the brick is driving from the controller", true);
   S.directHost = h; localStorage.setItem("directHost", h); S.directBusy = true;
   setNote("dirNote", "Swapping the brick's program. The EV3 takes about 30 seconds to start Java…");
   try {
@@ -2709,7 +2715,7 @@ function padStatus(gp) {
 }
 window.addEventListener("gamepaddisconnected", () => {
   S.padLost = Date.now();
-  if ((S.armed || S.armPending) && S.src === "pad") stopAll("Motors switched off because the controller disconnected.");
+  if ((S.armed || S.armPending) && S.src === "pad") stopAll("the controller disconnected");
 });
 window.addEventListener("gamepadconnected", () => { S.padLost = 0; });
 function drawPadState(st) {
@@ -3023,7 +3029,7 @@ $("runBtn").addEventListener("click", () => busy($("runBtn"), async () => {
   pollBrick();
 }));
 $("stopProgBtn").addEventListener("click", () => busy($("stopProgBtn"), async () => {
-  await stopAll(); await profileApi("/api/disconnect", {});
+  await stopAll("PowerShock was stopped on the brick", true); await profileApi("/api/disconnect", {});
   const r = await api("/api/brick/stop", { host: brickHost() });
   setNote("progNote", r.ok ? "Stopped." : r.error, r.ok ? "" : "bad"); pollBrick();
 }));
@@ -3227,7 +3233,7 @@ $("fakeToggle").addEventListener("change", async (e) => {
   const toggle = e.target, on = toggle.checked;
   toggle.disabled = true;
   try {
-    await stopAll();
+    await stopAll(`Practice was switched ${on ? "on" : "off"}`, true);
     await flushMapping();
     const r = await api("/api/fake", { on });
     setNote("practiceNote", r.ok ? "" : r.error, r.ok ? "" : "bad");
@@ -3273,10 +3279,10 @@ async function armMotors() {
     const epoch = stopPending && stopped?.practice === link.practice ? stopped.epoch : link.epoch;
     const r = await api("/api/arm", { practice: link.practice, epoch }, 2000);
     if (S.armPending !== pending) return;
-    if (r.ok) { S.armEpoch = r.epoch; S.disarmWhy = null; setArmed(true); }
+    if (r.ok) { S.armEpoch = r.epoch; S.disarmWhy = null; S.offCause = null; hideOffNote(); setArmed(true); }
     else { S.disarmWhy = r.error; pollLink(); }
   } catch (err) {
-    if (S.armPending === pending) stopAll("The console did not answer. Try turning motors on again.");
+    if (S.armPending === pending) stopAll("the console didn't answer");
   } finally {
     if (S.armPending === pending) { S.armPending = null; drawArm(); drawNext(); }
   }
@@ -3311,13 +3317,15 @@ function drawBrake() {
     : (k.dist != null ? `Nearest thing ahead: ${Math.round(k.dist)} cm` : "Clear") + (k.camera ? ", camera watching" : "");
   if ($("brakeNow").textContent !== now) $("brakeNow").textContent = now;
 }
-function stopAll(why) {
+// why: what switched the motors off, in a few words ("✕ pressed on the controller"). quiet: the
+// user did it right there (Stop, the slider), so the note under the slider would only repeat it.
+function stopAll(why, quiet) {
+  const cause = typeof why === "string" ? why : "Stop pressed";
   S.armPending = null;
   S.keys.clear();
-  S.disarmWhy = typeof why === "string" ? why : "Motors stopped. Turn them on again when ready.";
-  setArmed(false);
+  if (S.armed) motorsOff(cause, quiet === true); else S.disarmWhy = offText(cause);
   if (!S.stopPending) {
-    S.stopPending = api("/api/stop", {}, 2000).then((r) => {
+    S.stopPending = api("/api/stop", { why: cause }, 2000).then((r) => {
       if (S.link?.practice === r.practice && r.epoch > S.link.epoch) {
         S.link = { ...S.link, epoch: r.epoch, armed: false };
       }
@@ -3327,6 +3335,22 @@ function stopAll(why) {
     });
   }
   return S.stopPending;
+}
+const offText = (cause) => `Motors switched off: ${cause}. Turn them on again when ready.`;
+let offTimer = 0;
+function motorsOff(cause, quiet) {
+  S.disarmWhy = offText(cause); S.offCause = cause;
+  setArmed(false);
+  if (quiet) return hideOffNote();
+  const n = $("offNote"), r = $("sbArmItem").getBoundingClientRect();
+  setHTML(n, `<b>Motors off:</b> ${esc(cause)}`);
+  if (!n.matches(":popover-open")) n.showPopover();
+  n.style.top = `${r.bottom + 6}px`; n.style.left = `${Math.max(8, Math.min(r.left, innerWidth - n.offsetWidth - 8))}px`;
+  clearTimeout(offTimer); offTimer = setTimeout(hideOffNote, 10000);
+}
+function hideOffNote() {
+  clearTimeout(offTimer);
+  if ($("offNote").matches(":popover-open")) $("offNote").hidePopover();
 }
 function armSpeed() { const m = S.mapDraft || currentMapping(); return m && m.speed ? m.speed.base : 60; }
 function drawArm() {
@@ -3347,25 +3371,25 @@ function drawArmGate() {
   const r = $("armRange");
   if (r.disabled !== off) r.disabled = off;
   $("sbArmItem").classList.toggle("locked", off);
-  const title = off ? `Motors: ${why}` : ARM_TITLE;
+  const title = off ? `Motors: ${why}` : !S.armed && S.offCause ? `Motors switched off: ${S.offCause}.\n${ARM_TITLE}` : ARM_TITLE;
   if ($("sbArmItem").title !== title) $("sbArmItem").title = title;
 }
 // The slider sets the speed limit (the Driving page's Normal speed) and switches the motors on;
 // all the way left switches them off.
 $("armRange").addEventListener("input", (e) => {
   const v = +e.target.value;
-  if (v === 0) { if (S.armed || S.armPending) stopAll(); else drawArm(); return; }
+  if (v === 0) { if (S.armed || S.armPending) stopAll("the slider was moved to Off", true); else drawArm(); return; }
   const sp = Math.max(10, v);
   if (S.mapDraft && S.mapDraft.speed && S.mapDraft.speed.base !== sp) { S.mapDraft.speed.base = sp; saveMapping(); if (location.hash === "#driving") drawControls(true); }
   if (!S.armed) armMotors(); else drawArm();
   if (!S.armed) drawNext();
 });
-$("stopBtn").addEventListener("click", stopAll);
+$("stopBtn").addEventListener("click", () => stopAll("Stop pressed", true));
 function setSrc(src) {
   S.src = src;
   document.querySelectorAll("#srcMenu [data-src]").forEach((x) => x.setAttribute("aria-checked", x.dataset.src === src));
   $("padView").classList.toggle("hidden", src !== "pad"); $("manualView").classList.toggle("hidden", src !== "manual");
-  if (S.armed || S.armPending) stopAll();
+  if (S.armed || S.armPending) stopAll(`driving switched to the ${src === "pad" ? "controller" : "keyboard"}`);
 }
 $("srcMenu").addEventListener("click", (e) => {
   const b = e.target.closest("[data-src]");
@@ -3389,21 +3413,21 @@ $("srcMenu").addEventListener("keydown", (e) => {
 });
 const typing = () => document.activeElement && document.activeElement.tagName === "INPUT" && ["text", "password"].includes(document.activeElement.type);
 addEventListener("keydown", (e) => {
-  if ((e.code === "Space" || e.code === "Escape") && (S.armed || S.armPending)) { e.preventDefault(); stopAll(); return; }
+  if ((e.code === "Space" || e.code === "Escape") && (S.armed || S.armPending)) { e.preventDefault(); stopAll(e.code === "Space" ? "Space pressed" : "Esc pressed"); return; }
   if (typing() || e.target.closest && e.target.closest("select")) return;
-  if (e.code === "Space" && e.target === document.body) { e.preventDefault(); stopAll(); return; }
+  if (e.code === "Space" && e.target === document.body) { e.preventDefault(); stopAll("Space pressed"); return; }
   if (e.target.matches?.("textarea, input[type=number]")) return;
   if (e.code.startsWith("Arrow") && e.target.matches?.("input[type=range]")) return;
   if (S.src === "manual" && e.code.startsWith("Arrow")) e.preventDefault();
   S.keys.add(e.code);
 });
 addEventListener("keyup", (e) => S.keys.delete(e.code));
-function stopOnLeave() {
+function stopOnLeave(cause) {
   S.keys.clear();
-  if (S.armed || S.armPending) stopAll();
+  if (S.armed || S.armPending) stopAll(cause);
 }
-addEventListener("blur", stopOnLeave);
-document.addEventListener("visibilitychange", () => { if (document.hidden) stopOnLeave(); });
+addEventListener("blur", () => stopOnLeave("this page lost focus (a click outside it, or another window came to the front)"));
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopOnLeave("this page was hidden"); });
 
 // ---------- controller ----------
 const BTN = { cross: 0, circle: 1, square: 2, triangle: 3, L1: 4, R1: 5, L2: 6, R2: 7, share: 8, options: 9, L3: 10, R3: 11, up: 12, down: 13, left: 14, right: 15, PS: 16, pad: 17 };
@@ -3496,14 +3520,14 @@ function drawPad(p) {
 let inflight = false;
 setInterval(async () => {
   const p = inputState(); drawPad(p);
-  if ((S.armed || S.armPending) && p?.source === "pad" && (p.btn.cross || p.btn.options)) stopAll();
+  if ((S.armed || S.armPending) && p?.source === "pad" && (p.btn.cross || p.btn.options)) stopAll(`${p.btn.cross ? "✕" : "Options"} pressed on the controller`);
   if (S.armed && p && !inflight) {
     inflight = true;
     const epoch = S.armEpoch;
     try {
       const r = await api("/api/input", { practice: S.link?.practice, epoch, lx: p.lx, ly: p.ly, rx: p.rx, ry: p.ry,
         l2: p.l2, r2: p.r2, hand: !!p.btn.circle, src: p.source }, 300);
-      if (r.rearm && S.armed && S.armEpoch === epoch) { S.disarmWhy = "Motors switched off. Turn them on again when ready."; setArmed(false); }
+      if (r.rearm && S.armed && S.armEpoch === epoch) motorsOff(r.why || "the console switched them off");
     } catch (e) {} finally { inflight = false; }
   }
 }, 40);
@@ -3519,7 +3543,7 @@ async function pollLinkOnce() {
   let s;
   try { s = await api("/api/status", undefined, 2000); } catch (e) {
     $("sbLinkDot").className = "dot bad"; $("sbLink").textContent = "Console stopped"; S.link = null;
-    if (S.armed || S.armPending) stopAll("Motors switched off because the console stopped answering.");
+    if (S.armed || S.armPending) stopAll("the console stopped answering");
     if (!S.consoleDown) {
       S.consoleDown = true; S.brick = null; S.cam = null; S.fake = null;
       $("lcdHost").textContent = "EV3"; $("lcdRate").textContent = ""; setMeters({});
@@ -3534,8 +3558,9 @@ async function pollLinkOnce() {
   const L = s.link, practice = L.practice;
   if (practice === S.link?.practice && L.connected && S.link.connected && L.epoch < S.link.epoch) return;
   if (S.armed && (practice !== S.link?.practice || !L.connected || (L.epoch >= S.armEpoch && (!L.armed || L.epoch !== S.armEpoch)))) {
-    S.disarmWhy = "Motors switched off. Turn them on again when ready.";
-    setArmed(false);
+    motorsOff(practice !== S.link?.practice ? `Practice was switched ${practice ? "on" : "off"}`
+      : !L.connected ? "the link to the brick dropped"
+      : L.armed ? "motors were switched on from another console page" : L.stopWhy || "the console switched them off");
   }
   S.link = s.link; S.fake = s.fake; S.app = s.app;
   directFromLink(L);
@@ -3905,7 +3930,7 @@ $("calTurnDone").addEventListener("click", () => busy($("calTurnDone"), async ()
 drawCal();
 $("calStop").addEventListener("click", async () => {
   const job = S.cal && S.cal.job;
-  if (job && job.state === "running") await stopAll();
+  if (job && job.state === "running") await stopAll("the calibration was stopped", true);
   else if (S.cal) { S.cal.job = null; drawCal(); return; }
   await pollCal(true);
 });
@@ -4142,7 +4167,7 @@ $("mapSize").addEventListener("focusout", () => $("mapSize").querySelectorAll(".
 setInterval(pollLink, 250); setInterval(pollBt, 2500); setInterval(pollBrick, 3000);
 Promise.all([pollLink(), pollBt()]).then(pollBrick);
 addEventListener("pagehide", () => {
-  if (S.armed || S.armPending) navigator.sendBeacon("/api/stop", new Blob(["{}"], { type: "application/json" }));
+  if (S.armed || S.armPending) navigator.sendBeacon("/api/stop", new Blob([JSON.stringify({ why: "a console page was closed or reloaded" })], { type: "application/json" }));
 });
 </script>
 <script type="module">
