@@ -170,6 +170,16 @@ def forward_speed(speeds, lay, robot):
     return sum(means) / len(means) * per_deg if means else 0.0
 
 
+STILL_DEG = 1  # a driving motor that turned no more than this between two status lines stood still
+
+
+def drive_ports(lay):
+    """The ports whose motors move the robot: both sides of a tank, the driven wheels of a car."""
+    if lay["type"] == "tank":
+        return list(lay["left"]) + list(lay["right"])
+    return list(lay["drive"])
+
+
 class Odometry:
     """Dead reckoning from wheel motor angles."""
 
@@ -180,13 +190,14 @@ class Odometry:
         self.x = self.y = self.th = 0.0
         self.last = None
         self.gyro0 = None
+        self.gyro_last = None  # the previous gyro reading, to tell how much it changed
         self.th0 = 0.0
         self.ds = 0.0  # cm driven in the last update, forward positive
 
     def relink(self):
         """The brick program restarted: its motor angles start again from 0."""
         self.last = None
-        self.gyro0 = None
+        self.gyro0 = self.gyro_last = None
 
     def update(self, tachos, lay, robot, gyro=None):
         """tachos: {port: degrees}. Returns the distance moved (cm)."""
@@ -194,7 +205,7 @@ class Odometry:
         if self.last is None:
             self.last = dict(tachos)
             if gyro is not None:
-                self.gyro0, self.th0 = gyro, self.th
+                self.gyro0, self.th0, self.gyro_last = gyro, self.th, gyro
             return 0.0
         d = {p: tachos[p] - self.last.get(p, tachos[p]) for p in tachos}
         self.last = dict(tachos)
@@ -215,6 +226,11 @@ class Odometry:
         if gyro is not None:
             if self.gyro0 is None:
                 self.gyro0, self.th0 = gyro, self.th
+            elif self.gyro_last is not None and all(abs(d.get(p, 0)) <= STILL_DEG for p in drive_ports(lay)):
+                # The wheels didn't turn, so the robot didn't either: what the gyro moved is drift.
+                # (An EV3 gyro that was nudged while it set its zero keeps drifting, often a few degrees a minute.)
+                self.gyro0 += gyro - self.gyro_last
+            self.gyro_last = gyro
             new_th = self.th0 + math.radians((gyro - self.gyro0) * robot["gyroSign"])
             dth = new_th - self.th
         self.ds = ds

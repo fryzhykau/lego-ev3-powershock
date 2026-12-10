@@ -74,8 +74,23 @@ class OdometryTest(unittest.TestCase):
     def test_gyro_sets_the_heading(self):
         tank = w.layout(mapping.TANK)
         self.o.update({"B": 0, "C": 0}, tank, R, gyro=10)
-        self.o.update({"B": 0, "C": 0}, tank, R, gyro=100)
+        self.o.update({"B": -100, "C": 100}, tank, R, gyro=100)  # spinning: the gyro's 90°, not the wheels' guess
         self.assertAlmostEqual(math.degrees(self.o.th), 90, places=6)
+
+    def test_gyro_drift_while_standing_still_is_ignored(self):
+        """A real EV3 gyro crept from 0 to 450° over half an hour on a robot that never moved, and the
+        map turned with it. While the wheels stand still the robot can't turn, so that change is drift."""
+        for lay, still, turning in ((w.layout(mapping.TANK), {"B": 0, "C": 0}, {"B": -100, "C": 100}),
+                                    (w.layout(mapping.CAR), {"B": 0, "C": 0, "D": 30}, {"B": 300, "C": 300, "D": 30})):
+            o = w.Odometry()
+            o.update(still, lay, R, gyro=0)
+            for g in range(1, 41):
+                o.update(dict(still, B=still["B"] + (g % 2)), lay, R, gyro=g * 2)  # a 1° wobble on a wheel is still standing
+            self.assertAlmostEqual(o.th, 0.0, places=6, msg=lay["type"])
+            o.update(turning, lay, R, gyro=80 + 45)  # now it really turns 45°
+            self.assertAlmostEqual(math.degrees(o.th), 45, places=6, msg=lay["type"])
+            o.update(turning, lay, R, gyro=125 + 7)  # standing still again, drifting on
+            self.assertAlmostEqual(math.degrees(o.th), 45, places=6, msg=lay["type"])
 
     def test_relink_doesnt_jump(self):
         tank = w.layout(mapping.TANK)

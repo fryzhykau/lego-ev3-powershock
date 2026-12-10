@@ -116,7 +116,7 @@ A live 3D map of what the robot's sensors find while it drives, seen from behind
 
 - **Infrared or ultrasonic sensor,** facing forward: draws walls and obstacles.
 - **Colour sensor,** pointing at the floor: paints the floor's colours.
-- **Gyro sensor,** if you have one: keeps the heading accurate.
+- **Gyro sensor,** if you have one: keeps the heading accurate. It measures turning only, not G-forces. Keep the robot still while PowerShock starts, because the gyro sets its zero then. Any drift while the wheels stand still is ignored.
 
 Plug a sensor into any sensor port; it's picked up within a few seconds. The robot's position is worked out from its wheels, so set its sizes to match your robot (Robot page, **Your robot** → **Edit sizes and where things sit**): wheel diameter, wheel spacing, axle spacing, and where the sensors sit. If there are gears between the drive motor and the wheels (a gearbox, or the ring on a differential), set **Motor turns per wheel turn**: roll the robot until a wheel turns once and count how often the motor turned. Leave it at 1 when the motor turns the wheel directly. Without it, speed and distance come out wrong by the same factor. **Weight** (in grams, the whole robot with batteries, from a kitchen scale) is kept for later planning; nothing uses it yet. In Practice mode, the pretend robot drives around a small room with two boxes, blue tape and a red mat.
 
