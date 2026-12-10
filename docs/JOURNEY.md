@@ -459,6 +459,7 @@ The hardest problems so far, grouped by where they came from.
 | **Driving with the camera on a second monitor** | Clicking another window takes focus, and focus loss stops the motors | Driving stays in the console; full screen happens inside it; the separate window is for watching |
 | **A public repo from a personal setup** | Addresses, network names, the WiFi key, Oracle's Java runtime and SD backups were all in the folder | `.gitignore`, a privacy check that runs with the tests, redacted screenshots, a no-reply commit email |
 | **Open ports on the network** | The brick's receiver and the Pi camera listen on the network | Range limits and input caps on the brick; an access key on the camera; advice to use trusted networks |
+| **Trusting a replacement brick** | A brick from someone else could have altered software. Plugged in by USB, it could pose as a keyboard. Reading its built-in flash from leJOS (`/dev/mtd*ro`) froze the brick every time | leJOS runs entirely from your own SD card, so only the brick's boot loader comes from the brick. Connect over WiFi or Bluetooth, never USB, until it's trusted |
 
 ### Design
 
