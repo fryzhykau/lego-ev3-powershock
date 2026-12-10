@@ -23,6 +23,7 @@
     --well-hi: #2b3846; --well-mid: #18212b; --well-lo: #0f151c;
     --map-floor: #18202a; --map-grid-1: #3b4957; --map-grid-2: #26303b; --map-start: #6b7a87; --map-seen: #5ab8ff; --map-free: #35d39a; --map-edge: #ff6b5a;
     --ev3-white: #f6f7f7; --ev3-grey: #b8bcbd; --ev3-grey-2: #a3a8a9; --ev3-dark: #1e2224; --ev3-key: #c6cacb;
+    --ev3-sensor: #4b5357; --ev3-sensor-2: #394044; /* the dark bluish grey of the sensors' bodies, and its shaded side */
     --lcd: #c4cfbd; --lcd-ink: #263022; --hub: #c9301f;
     --r-s: 8px; --r-l: 16px;
     --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -570,16 +571,51 @@
   .mm::before { content: ""; position: absolute; left: 8px; top: 12px; width: 16px; height: 32px; background: repeating-linear-gradient(180deg, #c6cacb 0 2px, transparent 2px 5px); }
   .mm .hub { right: 9px; top: 15px; width: 28px; height: 28px; }
   .stalled .hub { box-shadow: 0 0 0 3px var(--stop), 0 0 12px var(--stop); }
-  /* sensors */
-  .sn { position: absolute; left: -26px; width: 52px; height: 56px; border-radius: 8px; background: linear-gradient(180deg, #ffffff 0 36%, #a9aeaf 36%); box-shadow: inset 0 0 0 1.5px #c4c9ca; }
+  /* sensors: small boxes that turn with the brick, sensing side towards the viewer. Like the real EV3
+     sensors: a white shell over the top and upper sides, a dark grey body, and the sensing parts in front. */
+  .sn { --w: 42px; --h: 38px; --d: 50px; position: absolute; left: calc(var(--w) / -2); width: var(--w); height: var(--h); transform-style: preserve-3d; }
   .f.top .sn { bottom: 0; } .f.bottom .sn { top: 0; }
-  .sn i { position: absolute; left: 50%; top: 62%; transform: translate(-50%, -50%); }
-  .sn.touch i { width: 20px; height: 20px; background: var(--hub); clip-path: polygon(35% 0, 65% 0, 65% 35%, 100% 35%, 100% 65%, 65% 65%, 65% 100%, 35% 100%, 35% 65%, 0 65%, 0 35%, 35% 35%); }
-  .sn.color i { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle, #6ab0ff 0 25%, #1b1f22 30%); box-shadow: 0 0 0 3px #3b4246; }
-  .sn.eyes { width: 64px; left: -32px; background: linear-gradient(180deg, #ffffff 0 30%, #23272a 30%); }
-  .sn.eyes i { width: 46px; height: 18px; background: radial-gradient(circle at 25% 50%, #e0402c 0 5px, #111 6px 9px, transparent 9px), radial-gradient(circle at 75% 50%, #e0402c 0 5px, #111 6px 9px, transparent 9px); }
-  .sn.gyro i { width: 24px; height: 14px; border: 3px solid var(--hub); border-top-color: transparent; border-radius: 50%; }
-  .sn.generic i { width: 16px; height: 16px; border-radius: 4px; background: #5f686e; }
+  .sn .sf { position: absolute; display: block; box-sizing: border-box; transform-style: preserve-3d; }
+  .sn .fr, .sn .bk { left: 0; top: 0; width: var(--w); height: var(--h); }
+  .sn .fr { transform: translateZ(calc(var(--d) / 2)); border-radius: 5px; background: linear-gradient(180deg, var(--ev3-white) 0 22%, var(--ev3-sensor) 22%);
+    box-shadow: inset 0 0 0 1px #0003; }
+  .sn .bk { transform: rotateY(180deg) translateZ(calc(var(--d) / 2)); background: var(--ev3-sensor-2); border-radius: 5px; }
+  .sn .lf, .sn .rt { top: 0; height: var(--h); width: var(--d); left: calc((var(--w) - var(--d)) / 2);
+    background: linear-gradient(180deg, #e9ecec 0 48%, var(--ev3-sensor-2) 48%); }
+  .sn .lf { transform: rotateY(-90deg) translateZ(calc(var(--w) / 2)); }
+  .sn .rt { transform: rotateY(90deg) translateZ(calc(var(--w) / 2)); }
+  .sn .tp, .sn .bt { left: 0; width: var(--w); height: var(--d); top: calc((var(--h) - var(--d)) / 2); }
+  .sn .tp { transform: rotateX(90deg) translateZ(calc(var(--h) / 2)); border-radius: 5px; background: linear-gradient(180deg, #ffffff, var(--ev3-white)); box-shadow: inset 0 0 0 1px #c4c9ca; }
+  .sn .bt { transform: rotateX(-90deg) translateZ(calc(var(--h) / 2)); background: var(--ev3-sensor-2); }
+  .sn .sf i { position: absolute; display: block; }
+  .sn > .dlabel { left: 50%; transform: translateX(-50%) translateZ(calc(var(--d) / 2 + 1px)); }
+  /* ultrasonic: wide, two round "eyes" with red rings standing out of a black front */
+  .sn.us { --w: 76px; --h: 38px; --d: 44px; }
+  .sn.us .fr { background: linear-gradient(180deg, var(--ev3-white) 0 14%, #1d2123 14%); }
+  .sn.us .eye { top: 9px; width: 26px; height: 26px; border-radius: 50%; transform: translateZ(4px);
+    background: repeating-radial-gradient(circle, #2b3033 0 1.5px, #15181a 1.5px 3px); box-shadow: 0 0 0 2.5px var(--hub), 0 0 0 4.5px #15181a, 0 3px 6px #0006; }
+  .sn.us .eye:first-child { left: 8px; } .sn.us .eye:last-child { right: 8px; }
+  /* infrared: as wide, with a dark smoked-red window */
+  .sn.ir { --w: 72px; --h: 36px; --d: 44px; }
+  .sn.ir .win { left: 6px; right: 6px; top: 9px; bottom: 5px; border-radius: 6px; transform: translateZ(1px);
+    background: radial-gradient(circle at 28% 55%, #6b2320 0 6px, transparent 7px), radial-gradient(circle at 72% 55%, #6b2320 0 6px, transparent 7px),
+      linear-gradient(160deg, #47201e, #1a0d0c 60%); box-shadow: inset 0 1px 0 #ffffff2a; }
+  /* colour: a round lens, light inside */
+  .sn.color { --w: 38px; --h: 38px; --d: 54px; }
+  .sn.color .lens { left: 50%; top: 58%; width: 20px; height: 20px; border-radius: 50%; transform: translate(-50%, -50%) translateZ(2px);
+    background: radial-gradient(circle at 45% 40%, #ffffff 0 12%, #8fc3ff 20%, #2b6fc7 40%, #101315 62%); box-shadow: 0 0 0 2px #15181a, 0 0 0 3.5px #6b7378; }
+  /* touch: a red cross-shaped plunger standing out of a white collar */
+  .sn.touch { --w: 38px; --h: 38px; --d: 56px; }
+  .sn.touch .fr { background: radial-gradient(circle at 50% 58%, var(--ev3-white) 0 13px, var(--ev3-sensor) 13.5px); }
+  .sn.touch .plunger { left: 50%; top: 58%; width: 18px; height: 18px; transform: translate(-50%, -50%) translateZ(6px); background: var(--hub);
+    clip-path: polygon(35% 0, 65% 0, 65% 35%, 100% 35%, 100% 65%, 65% 65%, 65% 100%, 35% 100%, 35% 65%, 0 65%, 0 35%, 35% 35%); filter: drop-shadow(0 2px 2px #0007); }
+  /* gyro: a compact box with the turning-arrows mark on top */
+  .sn.gyro { --w: 40px; --h: 34px; --d: 44px; }
+  .sn.gyro .fr { background: linear-gradient(180deg, var(--ev3-white) 0 66%, var(--ev3-sensor) 66%); box-shadow: inset 0 0 0 1px #c4c9ca; }
+  .sn.gyro .spin { left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 2.5px solid var(--ev3-sensor); border-left-color: transparent; transform: rotate(-30deg); }
+  .sn.gyro .fr .spin { top: 36%; }
+  .sn.gyro .spin::after { content: ""; position: absolute; left: -5px; top: -1px; border: 4px solid transparent; border-bottom: 6px solid var(--ev3-sensor); transform: rotate(-35deg); }
+  .sn.generic .dot { left: 50%; top: 60%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 3px; background: #6b7378; }
 
   .mctl { position: absolute; left: 50%; transform: translateX(-50%) translateZ(6px); display: flex; gap: 3px; pointer-events: auto; white-space: nowrap; }
   .f.top .mctl { top: calc(100% + 6px); } .f.bottom .mctl { bottom: calc(100% + 6px); }
@@ -1886,10 +1922,28 @@ function portView(p, cp) {
   }
   let note = roleName || "Not used by PowerShock";
   if (isMotorPort && d.kind !== "motor") note = "Not a motor";
-  return { cls: "on", dev: d.label, note, warn: false, kind: d.kind, label: d.label };
+  // The brick's port detection often can't tell EV3 sensors apart ("EV3 sensor"); PowerShock asks the sensor itself.
+  const sensed = !isMotorPort && ((cp.sensors || {})[p]?.kind || (cp.quiet || {})[p]);
+  const label = (sensed && SENSOR_NAME[sensed]) || d.label;
+  return { cls: "on", dev: label, note, warn: false, kind: d.kind, label };
 }
+const SENSOR_NAME = { ir: "Infrared sensor", us: "Ultrasonic sensor", col: "Colour sensor", gy: "Gyro sensor" };
 function sensorClass(label) {
-  return /Touch/.test(label) ? "touch" : /Color/.test(label) ? "color" : /Ultrasonic|Infrared/.test(label) ? "eyes" : /Gyro/.test(label) ? "gyro" : "generic";
+  return /Touch/.test(label) ? "touch" : /Colou?r/.test(label) ? "color" : /Ultrasonic/.test(label) ? "us"
+    : /Infrared/.test(label) ? "ir" : /Gyro/.test(label) ? "gyro" : "generic";
+}
+// A sensor as a small box, sensing side towards the viewer, with the details of the real one on its faces.
+const SENSOR_PARTS = {
+  us: '<b class="sf fr"><i class="eye"></i><i class="eye"></i></b>',
+  ir: '<b class="sf fr"><i class="win"></i></b>',
+  color: '<b class="sf fr"><i class="lens"></i></b>',
+  touch: '<b class="sf fr"><i class="plunger"></i></b>',
+  gyro: '<b class="sf fr"><i class="spin"></i></b><b class="sf tp"><i class="spin"></i></b>',
+};
+function sensorBody(cls) {
+  const parts = SENSOR_PARTS[cls] || '<b class="sf fr"><i class="dot"></i></b>';
+  const tp = parts.includes("sf tp") ? "" : '<b class="sf tp"></b>';
+  return `${parts}${tp}<b class="sf bk"></b><b class="sf lf"></b><b class="sf rt"></b><b class="sf bt"></b>`;
 }
 function deviceHTML(p, v, live, cp) {
   if (v.cls !== "on") return `<div class="ptag ${v.warn ? "warn" : ""}" ${v.warn ? `title="${esc(v.note)}"` : ""}><b>${p.replace("S", "")}${v.dev ? " · " + esc(v.dev) : ""}</b>${v.warn ? esc(v.tag || "Needs a motor") : ""}</div>`;
@@ -1902,7 +1956,7 @@ function deviceHTML(p, v, live, cp) {
   let body;
   if (v.kind === "motor" && /Medium/.test(v.label)) body = `<div class="mm">${hub}${label}${ctl}</div>`;
   else if (v.kind === "motor") body = `<div class="lm"><div class="housing"></div><div class="body"></div><div class="arm"></div>${hub}${label}${ctl}</div>`;
-  else body = `<div class="sn ${sensorClass(v.label)}"><i></i>${label}</div>`;
+  else { const cls = sensorClass(v.label); body = `<div class="sn ${cls}">${sensorBody(cls)}${label}</div>`; }
   return `<div class="cable"></div><div class="device">${body}</div>`;
 }
 // Things hanging off neighbouring ports alternate between a near and a far distance.
@@ -3869,7 +3923,6 @@ pollCam(); setInterval(pollCam, 3000);
 // ---------- map page ----------
 const COLOUR_NAMES = { 0: ["Red", "#d8392b"], 1: ["Green", "#2f9e57"], 2: ["Blue", "#2d6fd8"], 3: ["Yellow", "#f1c40f"], 6: ["White", "#f4f5f5"], 7: ["Black", "#232628"], 13: ["Brown", "#7b4a28"] };
 const IR_RANGE = 70;
-const SENSOR_NAME = { ir: "Infrared sensor", us: "Ultrasonic sensor", col: "Colour sensor", gy: "Gyro sensor" };
 // the brick has the sensor open, but it stopped sending (brick program 0.8.1+)
 const QUIET_TEXT = "no reading: check its cable";
 function sensorText(s) {
