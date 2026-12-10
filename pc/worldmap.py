@@ -343,7 +343,14 @@ class WorldMap:
             # bunched up after a WiFi hiccup, and that would look like a sudden burst of speed
             self.speed = forward_speed({p: m.get("speed", 0) for p, m in motors.items()}, lay, r)
             if not any(s["kind"] in ("ir", "us") for s in sensors.values()):
-                self.eye = None  # unplugged
+                quiet = [k for k in (telemetry.get("quiet") or {}).values() if k in ("ir", "us")]
+                if not quiet:
+                    self.eye = None  # no range sensor plugged in
+                elif self.eye is None:
+                    # there, but silent from the start: nothing to go by, so the brake counts it as blind
+                    self.eye = {"dist": None, "hit": False, "kind": quiet[0], "at": float("-inf"),
+                                "speed": round(self.speed, 1)}
+                # else: the last reading stays and ages, so the brake soon stops trusting it
             o = self.odo
             if math.hypot(o.x - self.trail[-1][0], o.y - self.trail[-1][1]) >= 1.0:
                 self.trail.append([round(o.x, 1), round(o.y, 1)])

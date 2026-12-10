@@ -106,7 +106,7 @@ The repository is public. Before every commit:
    - Java has no test harness. Keep brick logic simple, and check it through the console's practice brick and by reasoning. Describe what you checked on real hardware, if anything.
 4. **Brick protocol changes:**
    - Lines from the PC are `P`, `M` and the old `l r a`. Lines from the brick are `V` and `T`.
-   - A `T` line ends with optional items: `mB=tacho:speed:stalled:role` for motors, and `s4=ir:37` / `s2=us:123` / `s3=col:5` / `s1=gy:-45` for sensors, and `w=-62` for the WiFi signal in dBm, and `ds=driving` (or `waiting:112`, with the last error) when the controller drives the brick directly and the console only watches.
+   - A `T` line ends with optional items: `mB=tacho:speed:stalled:role` for motors, and `s4=ir:37` / `s2=us:123` / `s3=col:5` / `s1=gy:-45` for sensors (`q2=us` for an open sensor that stopped sending, with no reading), and `w=-62` for the WiFi signal in dBm, and `ds=driving` (or `waiting:112`, with the last error) when the controller drives the brick directly and the console only watches.
    - Change both sides together, plus the practice brick in `ev3_console.py`.
    - Keep older versions working where you can: unknown lines are ignored.
 5. **The page:**

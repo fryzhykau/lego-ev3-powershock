@@ -18,19 +18,29 @@ import lejos.robotics.SampleProvider;
  *   " s2=us:123"  ultrasonic, distance in cm (255 = nothing in range)
  *   " s3=col:5"   colour sensor, leJOS colour ID (-1 none, 0 red, 1 green, 2 blue, 3 yellow, 6 white, 7 black, 13 brown)
  *   " s4=gy:-45"  gyro, angle in degrees since it was opened
+ *   " q2=us"      a sensor that is open but has sent nothing for QUIET_MS (unplugged?): no reading
  * Touch and NXT sensors are left alone.
+ *
+ * An unplugged sensor doesn't make leJOS fail: it keeps returning the last value. So a reading
+ * only counts while the sensor is still sending (UartWatch); otherwise the console must not
+ * mistake the last distance for a current one. leJOS sets the sensor up again once it's back.
  */
 final class Sensors implements Runnable {
     static final int CONN_UART = 122;
     static final int TYPE_COLOR = 29, TYPE_US = 30, TYPE_GYRO = 32, TYPE_IR = 33;
     private static final Port[] PORTS = {SensorPort.S1, SensorPort.S2, SensorPort.S3, SensorPort.S4};
     private static final long RETRY_MS = 3000;
+    /** A sensor that has sent nothing for this long is reported as quiet, with no reading. */
+    static final long QUIET_MS = 500;
 
     private final SensorModes[] open = new SensorModes[4];
     private final SampleProvider[] mode = new SampleProvider[4];
     private final String[] kind = new String[4];
     private final long[] retryAt = new long[4];
     private final float[] sample = new float[4];
+    /** The newest reading's index last seen on each port, and when it last moved on. */
+    private final int[] seenIdx = new int[4];
+    private final long[] seenAt = new long[4];
     private volatile String line = "";
     private volatile boolean running = true;
 
@@ -54,7 +64,16 @@ final class Sensors implements Runnable {
                     }
                     if (mode[i] != null) {
                         mode[i].fetchSample(sample, 0);
-                        b.append(" s").append(i + 1).append('=').append(kind[i]).append(':').append(value(i, sample[0]));
+                        int idx = UartWatch.newest(i);
+                        if (idx != seenIdx[i]) {
+                            seenIdx[i] = idx;
+                            seenAt[i] = now;
+                        }
+                        if (now - seenAt[i] <= QUIET_MS) {
+                            b.append(" s").append(i + 1).append('=').append(kind[i]).append(':').append(value(i, sample[0]));
+                        } else {
+                            b.append(" q").append(i + 1).append('=').append(kind[i]);
+                        }
                     }
                 } catch (Throwable e) {
                     close(i); // unplugged or misbehaving: try again later
@@ -165,6 +184,8 @@ final class Sensors implements Runnable {
                     break;
                 }
             }
+            seenIdx[i] = UartWatch.newest(i);
+            seenAt[i] = now;
         } catch (RuntimeException e) {
             if (u != null && open[i] == null) {
                 u.close();

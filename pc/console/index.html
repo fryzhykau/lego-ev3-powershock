@@ -1870,7 +1870,7 @@ const BRICK_LCD = { starting: "CONNECTING...", idle: "POWERSHOCK NOT RUNNING", r
 // ---------- ports: live from the receiver, else the periodic check while the brick answers ----------
 function currentPorts() {
   const t = S.link && S.link.telemetry;
-  if (t) return { ports: t.ports, motors: t.motors || {}, sensors: t.sensors || {}, wrong: t.wrong || {}, live: true };
+  if (t) return { ports: t.ports, motors: t.motors || {}, sensors: t.sensors || {}, quiet: t.quiet || {}, wrong: t.wrong || {}, live: true };
   const st = brickState();
   return { ports: st === "idle" ? (S.brick || {}).ports : null, motors: {}, live: false, state: st };
 }
@@ -2192,6 +2192,7 @@ function drawDevices(cp) {
   list.querySelectorAll(".devrow").forEach((row) => {
     const live = m[row.dataset.p], el = row.querySelector("[data-live]"), sv = (cp.sensors || {})[row.dataset.p];
     if (sv && el) setHTML(el, sensorText(sv)); // IR, ultrasonic, colour and gyro readings (brick program 0.8+)
+    else if (el && (cp.quiet || {})[row.dataset.p]) setHTML(el, `<span style="color:var(--warn)">${QUIET_TEXT}</span>`);
     if (live && el) el.innerHTML = `<b>${Math.round(live.speed / 6)}</b> rpm · ${live.tacho}°${live.stalled ? ' · <span style="color:var(--stop)">stalled</span>' : ""}`;
   });
   const empty = all.filter((p) => cp.ports && cp.ports[p] && cp.ports[p].connected === false).map((p) => p.replace("S", ""));
@@ -3869,6 +3870,8 @@ pollCam(); setInterval(pollCam, 3000);
 const COLOUR_NAMES = { 0: ["Red", "#d8392b"], 1: ["Green", "#2f9e57"], 2: ["Blue", "#2d6fd8"], 3: ["Yellow", "#f1c40f"], 6: ["White", "#f4f5f5"], 7: ["Black", "#232628"], 13: ["Brown", "#7b4a28"] };
 const IR_RANGE = 70;
 const SENSOR_NAME = { ir: "Infrared sensor", us: "Ultrasonic sensor", col: "Colour sensor", gy: "Gyro sensor" };
+// the brick has the sensor open, but it stopped sending (brick program 0.8.1+)
+const QUIET_TEXT = "no reading: check its cable";
 function sensorText(s) {
   if (!s) return "";
   if (s.kind === "ir") return s.value >= 95 ? "nothing in range" : `about ${Math.round(s.value * IR_RANGE / 100)} cm`;
@@ -4006,12 +4009,14 @@ function drawHud(m) {
     `<li class="${e.ago > 20 ? "old" : ""}"><span class="t">${agoText(e.ago)}</span><span>${esc(decisionText(e))}</span></li>`).join(""));
 }
 function drawMapSide(m) {
-  const t = S.link && S.link.telemetry, ports = (t && t.ports) || {}, sens = (m && m.sensors) || {};
+  const t = S.link && S.link.telemetry, ports = (t && t.ports) || {}, sens = (m && m.sensors) || {}, quiet = (t && t.quiet) || {};
   const role = { ir: "range ahead", us: "range ahead", col: "floor colour", gy: "heading" };
   setHTML($("mapSensors"), ["S1", "S2", "S3", "S4"].map((p) => {
     const d = ports[p] || {}, s = sens[p];
     const name = d.connected ? d.label : "Empty";
-    const what = s ? `<span class="muted">${role[s.kind]}</span>` : d.connected ? '<span class="muted">not used by the map</span>' : "";
+    const what = s ? `<span class="muted">${role[s.kind]}</span>`
+      : quiet[p] ? `<span style="color:var(--warn)">${QUIET_TEXT}</span>`
+      : d.connected ? '<span class="muted">not used by the map</span>' : "";
     return `<li class="${s ? "" : "off"}"><span class="pbadge">${p.slice(1)}</span><div>${esc(name)}<br>${what}</div><span class="v">${sensorText(s)}</span></li>`;
   }).join(""));
   const has = Object.values(sens).map((s) => s.kind);

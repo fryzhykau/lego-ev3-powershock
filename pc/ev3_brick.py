@@ -474,6 +474,11 @@ def parse_telemetry(line):
                 kind, _, val = vals.partition(":")
                 if kind in SENSOR_KINDS and name in "1234":
                     out.setdefault("sensors", {})["S" + name] = {"kind": kind, "value": int(val)}
+            # " q3=us": that sensor is open but has sent nothing lately (unplugged?), so there's no reading
+            elif item.startswith("q") and item[1:2].isdigit() and "=" in item:
+                name, _, kind = item[1:].partition("=")
+                if kind in SENSOR_KINDS and name in "1234":
+                    out.setdefault("quiet", {})["S" + name] = kind
             # " w=-62": the WiFi signal in dBm (brick 0.8 and later)
             elif item.startswith("w="):
                 out["wifi"] = int(item[2:])

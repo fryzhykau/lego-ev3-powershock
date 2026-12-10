@@ -309,6 +309,40 @@ class SpeedTest(unittest.TestCase):
         m.feed(tel(450, {}), mapping.TANK, now=1.5)
         self.assertIsNone(m.eye_now()[0], "unplugged: no reading to brake on")
 
+    def test_a_silent_range_sensor_makes_the_brake_blind(self):
+        """An unplugged sensor's last distance isn't a reading. The brick used to keep sending it as if it were
+        current (frozen at 74 cm for 26 s on a real brick); now it says the sensor is quiet, and the brake stops
+        driving towards it instead of trusting the old distance or acting as if no sensor were there."""
+        t = ev3_brick.parse_telemetry("T 8.0 0.1 0.0 A=0:0 B=125:7 C=125:7 D=0:0 1=122:125 2=0:0 3=122:125 4=0:0 "
+                                      "q3=us q1=gy q2=zz q9=us q4")
+        self.assertEqual(t["quiet"], {"S3": "us", "S1": "gy"})
+        self.assertNotIn("sensors", t)
+        tel = lambda sensors, quiet=None: {"motors": {"B": {"tacho": 0, "speed": 0}, "C": {"tacho": 0, "speed": 0}},  # noqa: E731
+                                           "sensors": sensors, "quiet": quiet or {}}
+        go, lay, conf = {"A": None, "B": ("s", 100), "C": ("s", 100), "D": None}, w.layout(mapping.TANK), brake.settings({})
+        stopped = {"A": None, "B": ("s", 0), "C": ("s", 0), "D": None}
+
+        m = w.WorldMap(os.path.join(tempfile.mkdtemp(), "worldmap.json"))
+        m.feed(tel({"S3": {"kind": "us", "value": 120}}), mapping.TANK, now=1.0)  # far away: free to drive
+        m.feed(tel({}, {"S3": "us"}), mapping.TANK, now=1.25)
+        eye = m.eye_now()[0]
+        self.assertEqual((eye["at"], eye["dist"]), (1.0, 120.0), "the last reading stays, and ages")
+        k = brake.Brake()
+        self.assertEqual(k.apply(go, lay, eye, conf, dict(w.ROBOT), now=1.25), go, "still fresh enough")
+        k = brake.Brake()
+        self.assertEqual(k.apply(go, lay, eye, conf, dict(w.ROBOT), now=1.0 + brake.STALE + 0.1), stopped)
+        self.assertEqual(k.state["state"], "blind")
+        m.feed(tel({}), mapping.TANK, now=2.0)
+        self.assertIsNone(m.eye_now()[0], "the brick no longer has a sensor there: nothing to brake on")
+
+        m = w.WorldMap(os.path.join(tempfile.mkdtemp(), "worldmap.json"))
+        m.feed(tel({}, {"S3": "us"}), mapping.TANK, now=1.0)  # silent from the start
+        k = brake.Brake()
+        self.assertEqual(k.apply(go, lay, m.eye_now()[0], conf, dict(w.ROBOT), now=1.0), stopped)
+        self.assertEqual(k.state["state"], "blind")
+        m.feed(tel({}, {"S1": "gy"}), mapping.TANK, now=1.25)
+        self.assertIsNone(m.eye_now()[0], "a quiet gyro isn't a range sensor")
+
     def test_nearer_of_two_range_sensors(self):
         """Infrared and ultrasonic together: the brake gets the nearer obstacle, whichever port it's on."""
         m = w.WorldMap(os.path.join(tempfile.mkdtemp(), "worldmap.json"))
