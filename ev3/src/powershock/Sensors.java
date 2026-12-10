@@ -58,6 +58,7 @@ final class Sensors implements Runnable {
                     }
                 } catch (Throwable e) {
                     close(i); // unplugged or misbehaving: try again later
+                    PortWatch.watch(4 + i);
                     retryAt[i] = now + RETRY_MS;
                 }
             }
@@ -115,6 +116,7 @@ final class Sensors implements Runnable {
         }
         int type = c[1];
         UARTPort u = null;
+        PortWatch.release(4 + i);
         try {
             if (type != TYPE_IR && type != TYPE_COLOR && type != TYPE_US && type != TYPE_GYRO) {
                 u = PORTS[i].open(UARTPort.class);
@@ -124,9 +126,11 @@ final class Sensors implements Runnable {
                     u.close();
                     u = null;
                     if (name != null) {
-                        ignored[i] = true; // a sensor the map doesn't use
+                        // a sensor the map doesn't use: the port is left as it is, so it isn't asked again
+                        ignored[i] = true;
                     } else {
                         retryAt[i] = now + RETRY_MS; // still starting up
+                        PortWatch.watch(4 + i); // keep detecting, in case it's unplugged meanwhile
                     }
                     return;
                 }

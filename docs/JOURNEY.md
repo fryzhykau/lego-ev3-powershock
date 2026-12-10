@@ -77,6 +77,7 @@ This took longer than any feature. What went wrong, in order:
 - **Reading the ports:** the EV3's kernel keeps a "what's plugged in" table for every port. leJOS reads it through hidden (protected) methods, and a small subclass (`PortWatch`) reads them cheaply. The brick streams all 8 ports and the battery 4 times a second.
 - **Motor hubs:** they turn on screen with the real motor angles.
 - **Hot-plugging:** a motor plugged in while the program runs starts working within a quarter of a second.
+- **A replacement brick saw nothing:** every port read as empty, although leJOS's own check found the gyro. A small test held a port in detect mode and timed it. This brick needs about 2 s to identify a device (the program waited 0.7 s), and it stops updating a port that's let go. The fix waits longer at start-up and keeps unused ports in detect mode.
 
 **What didn't, at first:**
 - A port that a program has open reads as "nothing" while the program has it.

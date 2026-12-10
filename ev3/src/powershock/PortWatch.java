@@ -8,8 +8,9 @@ import lejos.internal.ev3.EV3AnalogPort;
  *
  * leJOS keeps the EV3's port detection (the kernel's "DCM" connection manager) in
  * shared memory, read by protected static methods on EV3AnalogPort. Subclassing it
- * lets us read those directly: no port is opened, so this works even on ports a
- * motor object already holds. Each port reports two numbers:
+ * lets us read those directly, even on ports a motor object already holds. Free ports
+ * are kept open in detect mode (watch()), because on some bricks detection stops on a
+ * port that's let go. Each port reports two numbers:
  *   connection: 125 tacho motor, 122 EV3 UART sensor, 121 EV3 analog (touch),
  *               119/118/120 NXT sensors, 126 nothing, ...
  *   device type: 7 large motor, 8 medium motor, 16 EV3 touch, 29 color,
@@ -40,7 +41,7 @@ public final class PortWatch extends EV3AnalogPort {
         return new int[] {conn, typ};
     }
 
-    /** Last reading taken while a port was still free; see snapshot(). */
+    /** Last reading taken while a port was free; see snapshot(). */
     private static final int[][] lastFree = new int[8][];
 
     private PortWatch() {
@@ -55,35 +56,57 @@ public final class PortWatch extends EV3AnalogPort {
         }
     }
 
+    private static final lejos.hardware.port.Port[] PORTS = {
+        lejos.hardware.port.MotorPort.A, lejos.hardware.port.MotorPort.B,
+        lejos.hardware.port.MotorPort.C, lejos.hardware.port.MotorPort.D,
+        lejos.hardware.port.SensorPort.S1, lejos.hardware.port.SensorPort.S2,
+        lejos.hardware.port.SensorPort.S3, lejos.hardware.port.SensorPort.S4};
+    /** Detect-mode handles on the ports nothing else uses (index 0..3 = A..D, 4..7 = 1..4). */
+    private static final lejos.hardware.port.ConfigurationPort[] watching =
+            new lejos.hardware.port.ConfigurationPort[PORTS.length];
     /**
-     * Call once before opening any motors. Opening a port as a ConfigurationPort switches
-     * the connection manager back on for it (a program that was killed leaves its motor
-     * ports with detection off), so after a short settle we get a real reading for every
-     * port, which is then remembered for the ports the motors are about to claim.
+     * How long the connection manager may take to identify a device after a port is put in
+     * detect mode. Some bricks take about 2 s (leJOS's own DeviceIdentifier allows 2 s).
+     */
+    private static final long DETECT_MS = 2500;
+
+    /**
+     * Call once before opening any motors. Puts every port in detect mode (this also switches
+     * detection back on after a program that was killed) and waits until the connection manager
+     * has had time to identify what's plugged in, so motors and sensors are found at start-up.
      */
     public static void prime() {
-        lejos.hardware.port.Port[] ports = {
-            lejos.hardware.port.MotorPort.A, lejos.hardware.port.MotorPort.B,
-            lejos.hardware.port.MotorPort.C, lejos.hardware.port.MotorPort.D,
-            lejos.hardware.port.SensorPort.S1, lejos.hardware.port.SensorPort.S2,
-            lejos.hardware.port.SensorPort.S3, lejos.hardware.port.SensorPort.S4};
-        lejos.hardware.port.ConfigurationPort[] open = new lejos.hardware.port.ConfigurationPort[ports.length];
-        for (int i = 0; i < ports.length; i++) {
-            try {
-                open[i] = ports[i].open(lejos.hardware.port.ConfigurationPort.class);
-            } catch (RuntimeException e) {
-                open[i] = null; // already in use; we'll just read whatever it reports
-            }
+        for (int i = 0; i < PORTS.length; i++) {
+            watch(i);
         }
         try {
-            Thread.sleep(700); // the connection manager needs a moment to identify devices
+            Thread.sleep(DETECT_MS);
         } catch (InterruptedException ignored) {
         }
         snapshot();
-        for (lejos.hardware.port.ConfigurationPort c : open) {
-            if (c != null) {
-                c.close();
-            }
+    }
+
+    /**
+     * Keeps port idx in detect mode while nothing else uses it. On some bricks a port that's
+     * let go keeps its last reading and stops noticing plug-ins, so free ports stay held.
+     */
+    static synchronized void watch(int idx) {
+        if (watching[idx] != null) {
+            return;
+        }
+        try {
+            watching[idx] = PORTS[idx].open(lejos.hardware.port.ConfigurationPort.class);
+        } catch (RuntimeException e) {
+            watching[idx] = null; // in use by this program; we'll read whatever it reports
+        }
+    }
+
+    /** Lets go of port idx just before a motor or sensor opens it. */
+    static synchronized void release(int idx) {
+        lejos.hardware.port.ConfigurationPort c = watching[idx];
+        watching[idx] = null;
+        if (c != null) {
+            c.close();
         }
     }
 

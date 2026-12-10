@@ -11,8 +11,8 @@ import lejos.hardware.port.Port;
  *
  * Driving roles: B = left, C = right, aux (right stick) = A, or D if A is empty.
  * Every detected motor is claimed, so each one can also be tested on its own from
- * the PC (see test()). A port stays free until a motor shows up there, so the brick
- * keeps detecting it and a motor plugged in later appears within a quarter of a second.
+ * the PC (see test()). A port stays in detect mode (PortWatch) until a motor shows up there,
+ * so a motor plugged in later is found as soon as the brick identifies it (up to about 2 s).
  *
  * A stopped speed motor brakes at once, then floats: leJOS would otherwise keep it actively
  * holding the angle it stopped at. Two motors on one shaft (a motor group) can't both hold
@@ -85,12 +85,14 @@ public final class Drive {
         if (codes[0] != PortWatch.CONN_TACHO) {
             return;
         }
+        PortWatch.release(i);
         try {
             motors[i] = codes[1] == PortWatch.TYPE_MEDIUM
                     ? new EV3MediumRegulatedMotor(PORTS[i])
                     : new EV3LargeRegulatedMotor(PORTS[i]);
         } catch (RuntimeException e) {
             motors[i] = null; // try again on the next refresh
+            PortWatch.watch(i);
         }
     }
 

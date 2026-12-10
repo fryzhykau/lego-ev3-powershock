@@ -36,6 +36,7 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 - **The Your robot drawing is clickable:** the Pi camera opens the Pi page, a motor its card on the Driving page, a sensor its row in Devices, the brick the Setup page, and the car the size form.
 
 ### Fixed
+- **Motors and sensors are found on bricks that are slow to detect them.** Some EV3 bricks take about 2 s to identify what's plugged in, and stop noticing changes on a port the program has let go of. There, every port read as empty: sensors were ignored and motors wouldn't drive. The brick program now waits 2.5 s at start-up (it waited 0.7 s), and keeps unused ports in detect mode so a motor or sensor plugged in later is still found. Needs the new brick program uploaded.
 - **Stop requires turning Motors on again.** Late controller, motor test and calibration commands from the stopped session are refused. If the page goes quiet, active motor tests and calibration stop too.
 - **Practice uses its own controls, robot sizes and calibration.** An explicit copy action can transfer controls to the brick profile.
 - **Brake coverage required** blocks driving in directions without a usable sensor or camera reading and shows the missing coverage in the top bar.
