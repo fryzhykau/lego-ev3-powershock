@@ -151,22 +151,31 @@ def effective(ports):
     return out
 
 
-def fit(m, motors):
+def fit(m, motors, kinds=False):
     """The mapping moved onto the motors that are plugged in, or None to leave it as it is.
     motors: {port: "large" | "medium"} for each motor port with a motor in it.
 
-    Only a mapping that can't work as it is gets moved (a job on a port with no motor), and only
-    when every job finds a motor. With a motor missing it waits instead: moving a mirrored pair's
-    leader onto the other motor would turn its direction round. Each job keeps its own settings:
+    A mapping that can't work as it is gets moved (a job on a port with no motor), but only when
+    every job finds a motor. With a motor missing it waits instead: moving a mirrored pair's
+    leader onto the other motor would turn its direction round. With kinds, a mapping that works
+    but has jobs on the wrong kind of motor moves too, when that puts more of them on the right
+    kind: the console asks for this once per newly plugged-in set of motors, so a robot that was
+    rebuilt (the medium motor steers, the large ones drive) needs no setting up, while a choice
+    made by hand afterwards stays. Each job keeps its own settings:
       - steering (a position port) goes to a medium motor if there is one,
       - driving (each leader, then its followers) to the large motors, by port letter,
       - and either takes any motor that's left when its preferred kind runs out."""
     ports = m["ports"]
     jobs = {p: c for p, c in ports.items() if c.get("mode") != "off"}
-    if not motors or all(p in motors for p in jobs):
+    if not motors:
         return None
     lead = {p: c.get("leader") if c["mode"] == "follow" else p for p, c in jobs.items()}
     steers = lambda p: jobs.get(lead[p], {}).get("mode") == "position"  # noqa: E731
+    want = lambda job: "medium" if steers(job) else "large"  # noqa: E731
+    placed = all(p in motors for p in jobs)
+    misses = sum(motors[p] != want(p) for p in jobs) if placed else None
+    if placed and not (kinds and misses):
+        return None
     order = []
     for steering in (True, False):  # steering first, so it gets the medium motor
         for p in PORTS:
@@ -179,11 +188,12 @@ def fit(m, motors):
         for job in order:
             if job in place:
                 continue
-            want = "medium" if steers(job) else "large"
-            to = next((p for p in free if any_kind or motors[p] == want), None)
+            to = next((p for p in free if any_kind or motors[p] == want(job)), None)
             if to:
                 place[job] = to
                 free.remove(to)
+    if placed and sum(motors[to] != want(job) for job, to in place.items()) >= misses:
+        return None  # no better than it is: leave it
     new = {p: {"mode": "off"} for p in PORTS}
     for job, to in place.items():
         c = dict(jobs[job])

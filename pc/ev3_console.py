@@ -76,6 +76,7 @@ class Link:
         self.telemetry_at = 0.0
         self.port_check = ev3_brick.PortCheck()  # a motor in a sensor port, or the other way round
         self.fit_seen, self.fit_since = None, 0.0  # motors plugged in, and since when
+        self.kinds_fitted = None  # the set of motors whose kinds the controls were last fitted to
         self.fitted = None  # the last time the controls moved to fit the motors: {"at", "text"}
         self.on_fit = None  # saves a fitted mapping; only the console's own link does
         self.on_lost = None  # told when the link drops, so the brick's details are checked again at once
@@ -396,7 +397,10 @@ class Link:
                 return
             if (self.telemetry or {}).get("direct"):
                 return  # the brick drives with the controls it was given: changing ours wouldn't reach it
-            m = mapping.fit(self.mapper.mapping, motors)
+            # The kind of each motor counts once per newly plugged-in set (a rebuilt robot: the medium
+            # motor steers, the large ones drive); after that, a choice made by hand is left alone.
+            kinds, self.kinds_fitted = motors != self.kinds_fitted, motors
+            m = mapping.fit(self.mapper.mapping, motors, kinds=kinds)
             if m is None:
                 return
             self.mapper.set_mapping(m)

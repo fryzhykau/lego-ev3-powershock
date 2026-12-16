@@ -276,6 +276,24 @@ class FitTest(unittest.TestCase):
         self.assertEqual(f["ports"]["D"]["side"], "right")
         self.assertEqual(f["ports"]["C"], {"mode": "off"})
 
+    def test_a_rebuilt_robot_puts_steering_on_the_medium_motor(self):
+        # every job has a motor, but the steering is on a large one and the medium motor drives
+        m = car(A=THROTTLE, B={"mode": "follow", "leader": "A", "invert": True}, C=STEER)
+        motors = {"A": "medium", "B": "large", "C": "large"}
+        self.assertIsNone(mp.fit(m, motors), "only when the console asks, once per new set of motors")
+        f = mp.fit(m, motors, kinds=True)
+        self.assertEqual(f["ports"]["A"], STEER)
+        self.assertEqual(f["ports"]["B"], THROTTLE)
+        self.assertEqual(f["ports"]["C"], {"mode": "follow", "leader": "B", "invert": True})
+        self.assertEqual(mp.describe(f), "A steers; B drives, with C reversed")
+        self.assertIsNone(mp.fit(f, motors, kinds=True), "now it fits")
+
+    def test_kinds_only_move_what_gets_better(self):
+        m = car(A=THROTTLE, B={"mode": "follow", "leader": "A", "invert": True}, C=STEER)
+        self.assertIsNone(mp.fit(m, {"A": "large", "B": "large", "C": "large"}, kinds=True))  # no medium motor
+        f = mp.fit(m, {"A": "large", "B": "large", "C": "large", "D": "medium"}, kinds=True)  # a spare medium one
+        self.assertEqual((f["ports"]["D"], f["ports"]["C"]), (STEER, {"mode": "off"}))
+
     def test_steering_takes_a_large_motor_when_there_is_no_medium(self):
         m = car(A=THROTTLE, D=STEER)
         f = mp.fit(m, {"B": "large", "C": "large"})

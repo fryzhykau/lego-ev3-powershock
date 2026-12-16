@@ -331,6 +331,26 @@ class FitTest(unittest.TestCase):
         self.link._fit(self.t, 103.5)  # 2.5 s since the last input
         self.assertEqual(self.ports()["B"], "position")
 
+    def test_a_rebuilt_robot_fits_by_kind_once_then_a_choice_by_hand_stays(self):
+        # every job has a motor, but on the wrong kind: medium A drives, large C steers
+        rebuilt = c.ev3_brick.parse_telemetry("T 7.9 0.2 0.0 A=125:8 B=125:7 C=125:7 D=126:126 1=126:126 2=126:126 3=126:126 4=126:126")
+        steer = {"mode": "position", "input": "LX", "range": 45, "speed": 60}
+        by_hand = c.mapping.validate({"ports": {
+            "A": {"mode": "speed", "input": "RY"}, "B": {"mode": "follow", "leader": "A", "invert": True}, "C": steer}})
+        self.link.set_mapping(by_hand)
+        self.link._fit(rebuilt, 200.0)
+        self.link._fit(rebuilt, 201.6)
+        self.assertEqual(self.ports(), {"A": "position", "B": "speed", "C": "follow", "D": "off"})
+        self.link.set_mapping(by_hand)  # the user puts it back on purpose
+        self.link._fit(rebuilt, 210.0)
+        self.assertEqual(self.ports()["C"], "position", "the same motors: a choice made by hand stays")
+        unplugged = c.ev3_brick.parse_telemetry("T 7.9 0.2 0.0 A=126:126 B=125:7 C=125:7 D=126:126 1=126:126 2=126:126 3=126:126 4=126:126")
+        self.link._fit(unplugged, 220.0)
+        self.link._fit(unplugged, 221.6)
+        self.link._fit(rebuilt, 230.0)  # rebuilt again: fitted again
+        self.link._fit(rebuilt, 231.6)
+        self.assertEqual(self.ports()["A"], "position")
+
     def test_a_link_of_its_own_saves_nothing(self):
         link = c.Link()  # tests and tools: only the console's own link writes mapping.json
         self.assertIsNone(link.on_fit)
