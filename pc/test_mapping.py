@@ -234,6 +234,57 @@ class SticksTest(unittest.TestCase):
         self.assertEqual(m["sticks"]["curve"], 50)
 
 
+class TriggerThrottleTest(unittest.TestCase):
+    """R2 on a controller is a throttle too, on top of the drive stick."""
+
+    def setUp(self):
+        self.m = mp.Mapper(mp.validate(dict(mp.CAR, ports=dict(mp.CAR["ports"], B=dict(mp.CAR["ports"]["B"], smooth=0),
+                                                                C=dict(mp.CAR["ports"]["C"], smooth=0)))))
+
+    def drive(self, **kw):
+        r = self.m.step(inp(**kw), 0.02)
+        return r["B"][1], r["C"][1]
+
+    def test_r2_alone_drives_forward_and_boosts(self):
+        self.drive()  # R2 let go
+        self.assertEqual(self.drive(r2=0.5), (40, 40))  # half throttle, at 60% + half the boost = 80% of full
+        self.assertEqual(self.drive(r2=1), (100, 100))
+        self.assertEqual(self.drive(ry=1, r2=1), (0, 0))  # stick back against the trigger: they cancel
+        self.assertEqual(self.drive(ry=-1, r2=1), (100, 100))  # together: no more than full
+
+    def test_a_trigger_held_as_the_motors_go_on_waits_to_be_let_go(self):
+        self.assertEqual(self.drive(r2=1), (0, 0))
+        self.assertEqual(self.drive(r2=1), (0, 0))
+        self.drive(r2=0)
+        self.assertEqual(self.drive(r2=1), (100, 100))
+        self.m.step(inp(r2=1), 0.02, stop=True)  # Stop, or the motors going off
+        self.assertEqual(self.drive(r2=1), (0, 0))
+        self.m.step(None, 0.02)
+        self.drive(r2=0)
+        self.assertEqual(self.drive(r2=1), (100, 100))
+
+    def test_not_from_the_keyboard(self):
+        # Shift stands in for R2 on the keyboard, only to boost the speed
+        self.drive(pad=False)
+        self.assertEqual(self.drive(r2=1, pad=False), (0, 0))
+        self.assertEqual(self.drive(r2=1, ry=-1, pad=False), (100, 100))
+
+    def test_not_when_the_triggers_have_jobs_of_their_own(self):
+        own = mp.validate(dict(mp.CAR, ports=dict(mp.CAR["ports"], A={"mode": "speed", "input": "R2-L2"})))
+        m = mp.Mapper(own)
+        m.step(inp(), 0.02)
+        r = m.step(inp(r2=1), 0.02)
+        self.assertEqual(r["A"], ("s", 100))  # its own job: it's what R2 is for here
+        self.assertEqual(r["B"][1], 0)
+
+    def test_tank_throttle_and_the_aux_motor(self):
+        m = mp.Mapper(mp.validate(mp.TANK))
+        m.step(inp(), 0.02)
+        r = m.step(inp(r2=1), 0.02)
+        self.assertEqual((r["B"], r["C"]), (("s", 100), ("s", 100)))
+        self.assertEqual(r["A"], ("s", 0), "the arm on the other stick stays put")
+
+
 STEER = {"mode": "position", "invert": False, "smooth": 0.3, "input": "LX", "range": 45, "speed": 60}
 THROTTLE = {"mode": "speed", "invert": False, "smooth": 0.8, "input": "RY", "max": 100}
 

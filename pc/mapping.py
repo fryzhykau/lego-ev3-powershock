@@ -289,12 +289,32 @@ def read_axis(name, inp, sticks=None):
     return 0.0
 
 
+TRIGGERS = ("L2", "R2", "R2-L2")
+TRIGGER_REST = 0.05  # a trigger pressed less than this is let go
+
+
+def trigger_throttle(m, inp):
+    """R2 on a controller is a throttle too, added to the drive stick, as in driving games: 0..1 forward.
+    Not on the keyboard, where Shift stands in for R2 only to boost the speed, and not when the
+    controls give the triggers jobs of their own (the speed boost on R2 is fine: pressing R2 fully
+    then drives at full speed)."""
+    d = m["drive"]
+    if not inp.get("pad", True) or d["throttle"] in TRIGGERS + ("none",):
+        return 0.0
+    if d["steer"] in TRIGGERS or any(c.get("input") in TRIGGERS for c in m["ports"].values()):
+        return 0.0
+    return read_axis("R2", inp)
+
+
 class Mapper:
     """Keeps the smoothed value per port between ticks."""
 
     def __init__(self, mapping=None):
         self.mapping = mapping or default()
         self.value = {p: 0.0 for p in PORTS}  # speed %, or angle in degrees for position ports
+        # R2 drives only once it has been let go since the motors went on or anything stopped them:
+        # a trigger still held from before mustn't move the robot the moment the motors switch on
+        self.trigger_ready = False
 
     def set_mapping(self, mapping):
         """Ports keep their smoothed value unless their mode changed, so moving a slider
@@ -313,7 +333,8 @@ class Mapper:
         boost = read_axis(sp["boost"], inp, st) if sp["boost"] != "none" else 0.0
         scale = (sp["base"] + (100 - sp["base"]) * max(0.0, boost)) / 100
         d = m["drive"]
-        thr = read_axis(d["throttle"], inp, st)
+        trig = trigger_throttle(m, inp) if self.trigger_ready else 0.0
+        thr = max(-1.0, min(1.0, read_axis(d["throttle"], inp, st) + trig))
         steer = read_axis(d["steer"], inp, st) * d["turn"] / 100
         left, right = thr + steer, thr - steer
         n = max(1.0, abs(left), abs(right))
@@ -325,7 +346,10 @@ class Mapper:
             if mode == "drive":
                 out[p] = ("s", sign * (left if c["side"] == "left" else right) * scale * c["max"])
             elif mode == "speed":
-                out[p] = ("s", sign * read_axis(c["input"], inp, st) * scale * c["max"])
+                v = read_axis(c["input"], inp, st)
+                if c["input"] == d["throttle"]:
+                    v = max(-1.0, min(1.0, v + trig))
+                out[p] = ("s", sign * v * scale * c["max"])
             elif mode == "position":
                 out[p] = ("p", sign * read_axis(c["input"], inp, st) * c["range"])
             else:
@@ -336,6 +360,10 @@ class Mapper:
         """Advances one tick. inp None means no input (motors off / page gone).
         Returns {port: ("s", pct) | ("p", deg, speed_pct) | None}."""
         result = {}
+        if inp is None or stop:
+            self.trigger_ready = False
+        elif read_axis("R2", inp) < TRIGGER_REST:
+            self.trigger_ready = True
         targets = self.targets(inp) if inp is not None else {}
         for p, c in self.mapping["ports"].items():
             mode = c["mode"]
