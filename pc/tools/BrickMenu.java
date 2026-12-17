@@ -8,6 +8,7 @@ import lejos.remote.ev3.RMIMenu;
  *
  *   java -cp tools;lib/ev3classes.jar BrickMenu <host> info|run <prog>|stop
  *
+ * <prog> is the name without ".jar": the menu adds it, and replies ok even when no such program exists.
  * Prints one JSON object. Exit code 0 on success.
  */
 public final class BrickMenu {

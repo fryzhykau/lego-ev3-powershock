@@ -223,15 +223,49 @@ def _receiver_up(host):
     return ssh(host, "netstat -ltn 2>/dev/null | grep -c ':5000 '", timeout=15).strip() not in ("", "0")
 
 
+MENU_RUN_S = 10    # the menu's run call may only return once the program ends: don't wait on it longer
+MENU_START_S = 6   # after asking the menu, how long until its program shows up among the processes
+
+
+def _running(host, jar):
+    """Is a process running this jar? The [x] keeps the search from finding its own command line. One grep
+    over every process: a grep per process took over 15 s on a brick busy starting Java. A brick too busy
+    to answer counts as not seen yet."""
+    pat = f"{jar[:-5]}[{jar[-5]}]{jar[-4:]}"
+    try:
+        return "yes" in ssh(host, f"grep -qs '{pat}' /proc/[0-9]*/cmdline && echo yes; true", timeout=15)
+    except BrickError:
+        return False
+
+
+def _start(host, jar):
+    """Starts a program through the leJOS menu, which then stops drawing its own screen while the program
+    runs. Started with jrun beside the menu, both drew and the brick's screen blinked. The menu sometimes
+    ignores the request (in a sub-screen, say), so if nothing has started a few seconds later, start it
+    with jrun over SSH. Should the menu still start it late, the second copy quits at once (OneCopy.java).
+    Returns how it was started: "menu" or "jrun"."""
+    import time
+    # The menu adds ".jar" itself, and says "ok" even when it found nothing to run.
+    # A timeout here may still mean it started.
+    menu(host, "run", jar[:-4] if jar.endswith(".jar") else jar, timeout=MENU_RUN_S)
+    deadline = time.monotonic() + MENU_START_S
+    while True:
+        if _running(host, jar):
+            return "menu"
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(1.0)
+    ssh(host, f"cd {PROGRAMS_DIR} && ( {LEJOS_BIN}/jrun -jar {jar} > /tmp/powershock.out 2>&1 & ) ; true", timeout=20)
+    return "jrun"
+
+
 def run(host, jar="powershock-wifi.jar", wait_s=40):
-    """Starts a program on the brick with the same jrun the leJOS menu uses. (Asking the menu
-    over RMI was accepted but often ignored, so we start it over SSH directly.) The EV3 takes
-    10-30 s to start Java."""
+    """Starts a program on the brick (see _start). The EV3 takes 10-30 s to start Java."""
     if jar not in JARS:
         raise BrickError(f"unknown program {jar}")
     import time
     stop(host)
-    ssh(host, f"cd {PROGRAMS_DIR} && ( {LEJOS_BIN}/jrun -jar {jar} > /tmp/powershock.out 2>&1 & ) ; true", timeout=20)
+    _start(host, jar)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if _receiver_up(host):
@@ -347,8 +381,8 @@ def run_direct(host, config, wait_s=40):
     import time
     ssh(host, f"cat > {DIRECT_CFG}.part && mv {DIRECT_CFG}.part {DIRECT_CFG}", stdin=config.encode("ascii"), timeout=20)
     stop(host)
-    ssh(host, f"rm -f {DIRECT_STATUS}; hciconfig hci0 up 2>/dev/null; cd {PROGRAMS_DIR} && "
-              f"( {LEJOS_BIN}/jrun -jar {DIRECT_JAR} > /tmp/powershock.out 2>&1 & ) ; true", timeout=20)
+    ssh(host, f"rm -f {DIRECT_STATUS}; hciconfig hci0 up 2>/dev/null; true", timeout=20)
+    _start(host, DIRECT_JAR)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if ssh(host, f"test -s {DIRECT_STATUS} && echo yes; true", timeout=15).strip() == "yes":

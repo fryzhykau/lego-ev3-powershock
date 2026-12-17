@@ -48,6 +48,10 @@ public final class DS4Receiver {
     private static volatile String telemetry = "";
 
     public static void main(String[] args) throws Exception {
+        if (!OneCopy.claim()) {
+            System.err.println("PowerShock is already running");
+            return;
+        }
         PortWatch.prime(); // read every port while it's still free, before the motors claim them
         final Drive drive = new Drive();
         // When stopped from the PC (SIGTERM), release the motor ports so the brick's port
@@ -93,6 +97,7 @@ public final class DS4Receiver {
 
         long lastTelemetry = 0;
         long lastRefresh = 0;
+        String shownState = "", shownCmd = "";
         try {
             while (running && !Button.ESCAPE.isDown()) {
                 long now = System.currentTimeMillis();
@@ -128,8 +133,17 @@ public final class DS4Receiver {
                 } else {
                     drive.holdAll(); // speed ports stop, steering holds its angle
                 }
-                LCD.drawString(pad(clientConnected ? (fresh ? "driving" : "no data") : "waiting"), 0, 5);
-                LCD.drawString(pad(cmdL + " " + cmdR + " " + cmdA), 0, 6);
+                // only redraw what changed: rewriting the same text 50 times a second is wasted work
+                String state = clientConnected ? (fresh ? "driving" : "no data") : "waiting";
+                String cmd = cmdL + " " + cmdR + " " + cmdA;
+                if (!state.equals(shownState)) {
+                    shownState = state;
+                    LCD.drawString(pad(state), 0, 5);
+                }
+                if (!cmd.equals(shownCmd)) {
+                    shownCmd = cmd;
+                    LCD.drawString(pad(cmd), 0, 6);
+                }
                 Thread.sleep(20);
             }
         } finally {

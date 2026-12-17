@@ -64,6 +64,7 @@ This took longer than any feature. What went wrong, in order:
 | SSH refused to connect | leJOS has a 2008 SSH server (dropbear 0.51) | Legacy algorithm options, and an empty password supplied by script |
 | Modern JDK can't build for the brick's Java 7 | JDK 20+ dropped Java 7 targets | Compile against the brick's own Java 7 library as Java 8, then patch the class version |
 | "Run program" over the menu's remote interface was sometimes ignored | It seemed to fail while the menu sat in a sub-screen | Start programs with `jrun` over SSH |
+| The brick's screen blinked while PowerShock ran | Started with `jrun`, the program ran beside the leJOS menu, and both kept drawing on the screen; the menu only stops drawing for programs it starts itself | Ask the menu first and use `jrun` only if nothing starts; a second copy quits at once, so a late start by the menu can't fight the first over the motors. The first try on the brick still fell back to `jrun`: the menu's run call adds `.jar` to the name itself and replies "ok" even when it finds nothing, so it was given the name without `.jar`. Searching for the process with one `grep` per process took over 15 s while Java started; one `grep` over all of them takes about 6 s |
 
 **What worked in the end:** both Bluetooth (the brick at `10.0.1.1`) and WiFi.
 

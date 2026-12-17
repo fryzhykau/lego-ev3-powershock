@@ -39,7 +39,8 @@ ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa -
 ## Starting programs remotely
 
 - The leJOS menu exposes an RMI interface on port 1099 (`//10.0.1.1/RemoteMenu`, `lejos.remote.ev3.RMIMenu`): run and stop programs, list programs, versions, and `configureWifi`. `//10.0.1.1/RemoteEV3` gives battery voltage and current. See `pc/tools/BrickMenu.java`.
-- `runProgram` was sometimes ignored, apparently while the menu sat in a sub-screen. The console falls back to `jrun -jar` over SSH.
+- The console starts PowerShock through `runProgram`, so the menu stops drawing its own screen while it runs. `runProgram` was sometimes ignored, apparently while the menu sat in a sub-screen. If no program has started 6 s later, the console starts it with `jrun -jar` over SSH instead.
+- **The brick's screen blinks while PowerShock runs:** it was started beside the menu (with `jrun`), and both draw on the screen. Go back to the menu's main screen on the brick, then stop and start PowerShock from the console again, or start it from the brick's own Programs menu.
 
 ## Building for the brick with a modern JDK
 

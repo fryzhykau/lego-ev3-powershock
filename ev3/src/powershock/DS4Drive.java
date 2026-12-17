@@ -34,6 +34,10 @@ public final class DS4Drive {
     private static volatile String problem = "";
 
     public static void main(String[] args) throws Exception {
+        if (!OneCopy.claim()) {
+            System.err.println("PowerShock is already running");
+            return;
+        }
         PortWatch.prime(); // read every port while it's still free, before the motors claim them
         DirectMap map = DirectMap.load(args.length > 1 ? args[1] : CONFIG);
         String mac = args.length > 0 ? args[0] : map.controller != null ? map.controller : DS4_MAC;
@@ -77,6 +81,7 @@ public final class DS4Drive {
         boolean armed = false, optionsWas = true; // Options must be pressed afresh
         long lastRefresh = 0, last = System.currentTimeMillis(), lastStatus = 0;
         String shown = null;
+        String shownPorts = null;
         try {
             while (!Button.ESCAPE.isDown()) {
                 long now = System.currentTimeMillis();
@@ -123,7 +128,11 @@ public final class DS4Drive {
                     watch.publish("T " + PortWatch.snapshot() + drive.telemetry() + sensors.telemetry() + wifi.telemetry()
                             + " ds=" + st + (err.length() > 0 ? ":" + err : "") + "\n");
                 }
-                LCD.drawString(pad(map.out[0] + "" + map.a[0] + " " + map.out[1] + map.a[1] + " " + map.out[2] + map.a[2] + " " + map.out[3] + map.a[3]), 0, 5);
+                String ports = map.out[0] + "" + map.a[0] + " " + map.out[1] + map.a[1] + " " + map.out[2] + map.a[2] + " " + map.out[3] + map.a[3];
+                if (shownPorts == null || !ports.equals(shownPorts)) { // only redraw what changed
+                    shownPorts = ports;
+                    LCD.drawString(pad(ports), 0, 5);
+                }
                 Thread.sleep(20);
             }
         } finally {
