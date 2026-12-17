@@ -14,28 +14,6 @@ def fresh():
     return cb.Calibration(os.path.join(tempfile.mkdtemp(), "calibration.json"))
 
 
-class SteeringMotor:
-    """A pretend steering motor with end stops at lo..hi (in its own count), driven by test lines."""
-
-    def __init__(self, lo=-40.0, hi=70.0):
-        self.angle, self.lo, self.hi, self.lines = 0.0, lo, hi, []
-
-    def send(self, line):
-        self.lines.append(line)
-        _, _, action, value, _ = line.split()
-        v = int(value)
-        if action == "run":
-            self.angle = max(self.lo, min(self.hi, self.angle + v * 0.5))
-        elif action == "rotate":
-            self.angle = max(self.lo, min(self.hi, self.angle + v))
-        elif action == "zero":
-            self.lo, self.hi, self.angle = self.lo - self.angle, self.hi - self.angle, 0.0
-        return True
-
-    def tacho(self):
-        return round(self.angle)
-
-
 class Clock:
     def __init__(self):
         self.t = 0.0
@@ -47,10 +25,42 @@ class Clock:
         self.t += s
 
 
+class SteeringMotor:
+    """A pretend steering motor with end stops at lo..hi (in its own count), driven by test lines.
+    Like the brick, it reports its angle 4 times a second; `gaps` are (from, to) times with no reports,
+    as when WiFi stalls."""
+
+    def __init__(self, clock, lo=-40.0, hi=70.0, gaps=()):
+        self.clock, self.gaps = clock, gaps
+        self.angle, self.lo, self.hi, self.lines = 0.0, lo, hi, []
+        self.report = None
+
+    def send(self, line):
+        self.lines.append(line)
+        if " run " in line and self.report and self.clock.t - self.report[1] > 0.6:
+            self.blind = getattr(self, "blind", 0) + 1  # told to turn with no recent reading
+        _, _, action, value, _ = line.split()
+        v = int(value)
+        if action == "run":
+            self.angle = max(self.lo, min(self.hi, self.angle + v * 0.5))
+        elif action == "rotate":
+            self.angle = max(self.lo, min(self.hi, self.angle + v))
+        elif action == "zero":
+            self.lo, self.hi, self.angle = self.lo - self.angle, self.hi - self.angle, 0.0
+        return True
+
+    def reading(self):
+        slot = math.floor(self.clock.t / 0.25 + 1e-9)  # a new report every 0.25 s, stamped when it arrives
+        if not any(a <= slot * 0.25 < b for a, b in self.gaps) and (self.report is None or slot > self.slot):
+            self.report, self.slot = (round(self.angle), self.clock.t), slot
+        return self.report
+
+
 class SteerTest(unittest.TestCase):
     def test_finds_both_stops_and_centres(self):
-        cal, motor, clock = fresh(), SteeringMotor(), Clock()
-        r = cal.find_steer("D", motor.send, motor.tacho, sleep=clock.sleep, clock=clock)
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock)
+        r = cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
         self.assertAlmostEqual(r["eachWay"], 55, delta=2)
         self.assertEqual(r["range"], int(r["eachWay"] - cb.MARGIN))
         self.assertEqual((motor.lo, motor.hi), (-55.0, 55.0))  # centre is now 0
@@ -59,10 +69,39 @@ class SteerTest(unittest.TestCase):
         self.assertEqual(fresh().snapshot()["steer"], None)
         self.assertEqual(cb.Calibration(cal.config).snapshot()["steer"]["eachWay"], r["eachWay"])  # saved
 
+    def test_a_link_that_stalls_mid_turn_is_not_an_end_stop(self):
+        """On the car, readings that stopped for a moment (WiFi) looked like the steering standing
+        still: the right stop was "found" about 96° short, and the centre set 48° off."""
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-150.0, hi=150.0, gaps=((1.0, 1.5), (4.3, 4.8)))  # 0.75 s without a reading, twice
+        r = cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertAlmostEqual(r["eachWay"], 150, delta=3)
+        self.assertAlmostEqual(motor.lo, -150, delta=3)  # centred
+        self.assertAlmostEqual(motor.hi, 150, delta=3)
+
+    def test_a_long_stall_pauses_the_motor_and_then_goes_on(self):
+        """On the car the readings also stopped for over a second, and the first fix gave up."""
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-150.0, hi=150.0, gaps=((1.0, 3.0), (5.0, 7.5)))
+        r = cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertAlmostEqual(r["eachWay"], 150, delta=3)
+        self.assertAlmostEqual(motor.lo, -150, delta=3)
+        self.assertEqual(getattr(motor, "blind", 0), 0)  # it never turned without knowing where it was
+
+    def test_readings_that_stop_end_it_without_changing_anything(self):
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-150.0, hi=150.0, gaps=((1.0, 9.0),))
+        with self.assertRaisesRegex(RuntimeError, "No fresh readings"):
+            cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertEqual(motor.lines[-1], "M D stop 0 50")
+        self.assertNotIn("M D zero 0 50", motor.lines)
+        self.assertIsNone(cal.snapshot()["steer"])
+
     def test_a_motor_that_doesnt_move(self):
-        cal, motor, clock = fresh(), SteeringMotor(lo=-1, hi=1), Clock()
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-1, hi=1)
         with self.assertRaises(RuntimeError):
-            cal.find_steer("D", motor.send, motor.tacho, sleep=clock.sleep, clock=clock)
+            cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
 
     def test_no_reading(self):
         cal, clock = fresh(), Clock()
@@ -177,6 +216,70 @@ class PracticeCarTest(unittest.TestCase):
             lock = snap["steer"]["range"]
             self.assertAlmostEqual(r["result"]["wheel"], lock, delta=4)
             self.assertAlmostEqual(link.world.robot["steerRatio"], 1.0, delta=0.1)
+        finally:
+            link.disconnect()
+
+    def test_centres_by_itself_after_a_restart_and_waits_to_drive(self):
+        link = c.Link(practice=True)
+        try:
+            link.set_mapping(mapping.validate(mapping.CAR))
+            self.assertTrue(link.connect("127.0.0.1"))
+            self.assertTrue(self.wait(lambda: link.tacho("D") is not None, 3))
+            go = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": -1.0, "l2": 0.0, "r2": 0.0, "pad": False}
+            still = dict(go, ry=0.0)
+            # never measured by hand: Motors on leaves the steering alone
+            epoch = link.arm(link.status()["epoch"])["epoch"]
+            self.assertIsNone(link.cal.snapshot()["job"])
+            link.stop(epoch)
+
+            link.cal.data["steer"] = {"port": "D", "eachWay": 55.0, "range": 51, "at": 0}
+            link.need_centre = True  # as after the brick program started again
+            epoch = link.arm(link.status()["epoch"])["epoch"]
+            job = link.cal.snapshot()["job"]
+            self.assertTrue(job["auto"] and job["state"] == "running", job)
+            t = time.monotonic()
+            while time.monotonic() - t < 0.6:  # the throttle is pushed, but the car waits
+                link.set_input(go, epoch)
+                self.assertTrue(all(v is None for v in link.status()["sending"].values()), link.status()["sending"])
+                time.sleep(0.05)
+            self.assertTrue(self.wait(lambda: link.cal.snapshot()["job"]["state"] != "running", 30,
+                                      lambda: link.set_input(still, epoch)))
+            self.assertEqual(link.cal.snapshot()["job"]["state"], "done", link.cal.snapshot()["job"])
+            self.assertFalse(link.need_centre)
+            self.assertTrue(self.wait(lambda: link.status()["sending"]["B"] is not None, 2, lambda: link.set_input(go, epoch)))
+
+            link.stop(epoch)  # centred once: the next Motors on drives at once
+            link.arm(link.status()["epoch"])
+            self.assertEqual(link.cal.snapshot()["job"]["state"], "done")
+        finally:
+            link.disconnect()
+
+    def test_a_stop_while_centring_tries_again_next_time(self):
+        link = c.Link(practice=True)
+        try:
+            link.set_mapping(mapping.validate(mapping.CAR))
+            self.assertTrue(link.connect("127.0.0.1"))
+            self.assertTrue(self.wait(lambda: link.tacho("D") is not None, 3))
+            link.cal.data["steer"] = {"port": "D", "eachWay": 55.0, "range": 51, "at": 0}
+            epoch = link.arm(link.status()["epoch"])["epoch"]
+            self.assertEqual(link.cal.snapshot()["job"]["state"], "running")
+            link.stop(epoch)
+            self.assertTrue(self.wait(lambda: link.cal.snapshot()["job"]["state"] != "running", 5))
+            self.assertTrue(link.need_centre)
+        finally:
+            link.disconnect()
+
+    def test_only_a_long_drop_may_be_a_restart(self):
+        link = c.Link(practice=True)
+        try:
+            for gap, again in ((1.0, False), (c.RESTART_GAP_S + 1, True)):
+                self.assertTrue(link.connect("127.0.0.1"))
+                link.need_centre = False
+                link.disconnect()
+                link.down_since -= gap
+                self.assertTrue(link.connect("127.0.0.1"))
+                self.assertEqual(link.need_centre, again, gap)
+                link.disconnect()
         finally:
             link.disconnect()
 

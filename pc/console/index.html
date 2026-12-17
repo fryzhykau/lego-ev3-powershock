@@ -1425,7 +1425,7 @@
         </div>
         <div class="caljob hidden" id="calJob" role="status"><span id="calJobNote"></span>
           <span class="calacts"><button class="btn go hidden" id="calTurnDone">Back where it started</button><button class="btn" id="calStop">Stop</button></span></div>
-        <p class="help">Finding the steering limits turns the steering motor slowly each way until it meets its end stop, then sets the centre halfway. The turning circle needs Motors on and about a metre of clear floor: the car drives slowly at full lock, and you press Back where it started when it gets there. Top speed is learned by itself whenever you drive straight at full power, and falls as the battery drains.</p>
+        <p class="help">Finding the steering limits turns the steering motor slowly each way until it meets its end stop, then sets the centre halfway; the car doesn't drive meanwhile. Once it has been measured, the console centres the steering again by itself the first time Motors comes on after PowerShock starts, because the brick counts the centre from wherever the steering pointed at the start. The turning circle needs Motors on and about a metre of clear floor: the car drives slowly at full lock, and you press Back where it started when it gets there. Top speed is learned by itself whenever you drive straight at full power, and falls as the battery drains.</p>
       </div>
       <div class="sechead"><h2>Motor ports</h2><span class="muted">In port order. Motors that run together share one card.</span></div>
       <p class="help" id="fitNote">Car or Tank is chosen on the Robot page. Fine-tune each port here; changes apply at once and are saved.</p>
@@ -4009,6 +4009,12 @@ function drawCal() {
   $("calJob").classList.toggle("hidden", !job);
   $("calJob").className = "caljob" + (!job ? " hidden" : job.state === "failed" ? " bad" : job.state === "done" ? " ok" : "");
   if (job) $("calJobNote").textContent = job.note || "";
+  // Centring by itself after a restart: say so by the Motors switch, wherever the user is looking.
+  const autoState = job && job.auto ? job.state : null;
+  if (autoState === "running" && S.centreNote !== "running") showArmNote("Centring the steering. The car drives once it's done.");
+  else if (autoState && autoState !== "running" && S.centreNote === "running")
+    showArmNote(autoState === "done" ? "Steering centred." : `The steering wasn't centred: ${esc(job.note || "")}`);
+  S.centreNote = autoState;
   $("calTurnDone").classList.toggle("hidden", !(running && job.what === "turn"));
   $("calStop").textContent = running ? "Stop" : "Close";
   const busy = running || !S.link?.connected || !S.armed;

@@ -75,6 +75,9 @@ ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa -
   - The brick program is older than free roll. It reads the free roll command as a stop and brakes, by design. Upload the latest build.
   - Or the console isn't getting fresh motor readings (a weak link). It needs a reading from the last 0.6 s to know how fast the wheels turn, and without one it drives as if free roll were off.
 - **Pulling the stick back with free roll on stops the car but doesn't reverse:** that's how it works. Centre the stick once, then pull back again to reverse.
+- **The steering isn't straight with the stick let go, or turns further one way than the other:** the brick counts the steering's centre from wherever it pointed when PowerShock started. Run **Find steering limits** (Driving page, Car calibration) with Motors on. After that the console centres it by itself after each restart.
+  - **The car waits a few seconds after Motors on, with "Centring the steering" by the switch:** that's the centring after a restart. It drives once the note says the steering is centred.
+  - **"No fresh readings from the steering motor":** the WiFi link stalled for over 4 s while it measured, so it stopped rather than guess, and changed nothing. Shorter stalls only pause it. Move the laptop or brick closer and try again.
 
 ## DualShock 4 battery, model and firmware
 

@@ -158,11 +158,11 @@ class LinkTest(unittest.TestCase):
         sent = []
         find = self.link.cal.find_steer
 
-        def calibrate(port, send, tacho):
+        def calibrate(port, send, reading, **kw):
             started.set()
             finish.wait(1)
             sent.append(send(f"M {port} rotate 90 30"))
-            return find(port, send, tacho)
+            return find(port, send, reading, **kw)
 
         with patch.object(self.link.cal, "find_steer", calibrate):
             self.assertTrue(self.link.calibrate_steer(epoch)["ok"])

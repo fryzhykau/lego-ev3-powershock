@@ -49,6 +49,10 @@ FIT_IDLE_S = 2.0     # ... and nobody has driven for this long: a job never move
 QUIET_S = 0.6   # no status for this long: the link is stalling; stop the motors and send nothing new
 LOST_S = 3.0    # no status for this long: the link is gone; drop it (Motors off) and connect again
 RETRY_S = 1.0   # between connection attempts; the first one after a drop goes at once
+# The brick counts the steering's centre from where it pointed when the program started. A program that
+# restarts takes longer than this to answer again (Java alone needs 10-30 s), so a link down this long
+# may mean a restart, and the steering is centred again the next time Motors comes on.
+RESTART_GAP_S = 15.0
 LEJOS_PAN_IP = "10.0.1.1"
 PORT_CHECK_EVERY_S = 60
 
@@ -133,6 +137,8 @@ class Link:
         self.cal = calibrate.Calibration(None) if practice else calibrate.Calibration()
         self.turn_job = None   # the turning-circle drive while it runs
         self.cal_port = None   # the steering port while its end stops are found: the controls leave it alone
+        self.need_centre = True  # the steering's centre may be wherever it pointed when the program started
+        self.down_since = None   # when the link last dropped, to tell a WiFi glitch from a restarted program
         threading.Thread(target=self._run, daemon=True).start()
 
     def _direct(self):
@@ -150,7 +156,13 @@ class Link:
             self.stop_why = None
             self.stop_auto = False
             self.inp_at = time.monotonic()
-            return {"ok": True, "epoch": self.epoch}
+            epoch = self.epoch
+            # Centre the steering by itself only once it has been calibrated by hand: that run showed
+            # the steering has end stops to feel for.
+            centre = self.need_centre and bool(self.cal.data.get("steer")) and not self.cal_port and not self.turn_job
+        if centre:
+            self.calibrate_steer(epoch, auto=True)
+        return {"ok": True, "epoch": epoch}
 
     def set_input(self, inp, epoch):
         with self.lock:
@@ -175,6 +187,8 @@ class Link:
         """The link dropped (call with the lock held): forget the input, so nothing drives on reconnect."""
         if self.sock is not None and self.want:
             self.drops += 1
+        if self.sock is not None:
+            self.down_since = time.monotonic()
         if self.armed:
             self.stop_why = "the link to the brick dropped" if self.want else "the console disconnected from the brick"
             self.stop_auto = bool(self.want)
@@ -247,6 +261,8 @@ class Link:
                 s.close()  # someone else connected (or the user changed their mind) meanwhile
                 return self.sock is not None
             self.sock = s
+            if self.down_since is not None and time.monotonic() - self.down_since >= RESTART_GAP_S:
+                self.need_centre = True
             self.holding, self.holds = False, 0
             self.brick_version = None
             self.telemetry = None
@@ -266,8 +282,16 @@ class Link:
         m = ((t or {}).get("motors") or {}).get(port)
         return m["tacho"] if m else None
 
-    def calibrate_steer(self, epoch):
-        """Feels for the steering's end stops, sets centre, and fits the steering range inside them."""
+    def reading(self, port):
+        """The motor's latest angle and when it arrived (time.monotonic()), or None."""
+        with self.lock:
+            t, at = (self.telemetry, self.telemetry_at) if self.sock else (None, 0.0)
+        m = ((t or {}).get("motors") or {}).get(port)
+        return (m["tacho"], at) if m else None
+
+    def calibrate_steer(self, epoch, auto=False):
+        """Feels for the steering's end stops, sets centre, and fits the steering range inside them.
+        auto: Motors on came on with the centre unknown (the brick program started since it was set)."""
         with self.lock:
             if not self.armed or epoch != self.epoch:
                 return {"ok": False, "error": "Turn motors on first."}
@@ -279,25 +303,29 @@ class Link:
                 return {"ok": False, "error": "No steering: set a port to Steering (angle) on the Driving page first."}
             self.cal_port = port
             self.cal.abort.clear()
-            self.cal.set_job(what="steer", state="running", note="Starting…")
+            self.cal.set_job(what="steer", state="running", auto=auto,
+                             note="Centring the steering: the car drives once it's done…" if auto else "Starting…")
 
         def work():
             try:
-                r = self.cal.find_steer(port, lambda line: self.send_line(line, epoch), lambda: self.tacho(port))
+                r = self.cal.find_steer(port, lambda line: self.send_line(line, epoch), lambda: self.reading(port),
+                                        auto=auto)
                 with self.lock:
                     if self.cal.abort.is_set():
                         raise RuntimeError("Stopped.")
                     m2 = copy.deepcopy(self.mapper.mapping)
+                    self.need_centre = False
                 if m2["ports"][port]["mode"] == "position":
                     m2["ports"][port]["range"] = r["range"]
                     m2["name"] = "custom"
                     m2 = mapping.validate(m2)
                     self.save_mapping(m2)
-                self.cal.set_job(what="steer", state="done",
+                self.cal.set_job(what="steer", state="done", auto=auto,
                                  note=f"The steering turns {r['eachWay']}° each way. Centre is set, and the steering now "
                                       f"turns up to {r['range']}°, {calibrate.MARGIN}° short of the stops.")
             except (RuntimeError, OSError) as e:
-                self.cal.set_job(what="steer", state="stopped" if self.cal.abort.is_set() else "failed", note=str(e))
+                self.cal.set_job(what="steer", state="stopped" if self.cal.abort.is_set() else "failed", auto=auto,
+                                 note=str(e))
             finally:
                 with self.lock:
                     self.cal_port = None
@@ -530,7 +558,8 @@ class Link:
                     res = dict.fromkeys(mapping.PORTS)
                 lay = worldmap.layout(m)
                 if self.cal_port:
-                    res = dict(res, **{self.cal_port: None})  # the steering calibration owns it
+                    # the steering calibration owns the steering, and with the wheels' angle unknown the car waits
+                    res = dict.fromkeys(mapping.PORTS)
                 tj = self.turn_job
                 if tj:
                     # measuring the turning circle: full lock, slow, only while the page keeps asking

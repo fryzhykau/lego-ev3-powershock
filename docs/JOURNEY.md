@@ -542,6 +542,14 @@ The hardest problems so far, grouped by where they came from.
 - **The new rule (the owner's choice):** a stop nobody chose (a link drop, a page stall or lost focus, a lost controller) is undone by itself, but only once all is well again, within a minute, and with every stick, trigger and button let go, so the car can't leap off with a stick still held. A stop someone chose (Stop, Space, Esc, ✕, Options, the slider) stays. The console marks which kind each stop was, because it can't tell from the words alone: another console page may have pressed Stop.
 - **Considered instead:** Options on the controller to switch back on, with the sticks centred. One button press, but still a press.
 
+## Steering that knows where straight is
+
+- **The problem:** on the rebuilt car the steering wasn't straight and didn't turn far enough. The brick has no fixed "straight": it counts the steering motor's angle from wherever it pointed when PowerShock started, and the steering's range was still the default 45°.
+- **First fix, half wrong:** **Find steering limits** had never been run on this car. Run over WiFi, it set the centre 48° off: full left only reached straight. The timings showed why. It took 0.6 s without a change in the angle as an end stop, but the brick reports the angle 4 times a second, and over WiFi those reports stall now and then. The right-hand search saw no change for 0.6 s while the motor was in fact turning, and stopped about 96° short. A test with two 0.75 s gaps in the readings gave the old code 22.5° each way where the truth was 150°.
+- **What works:** only fresh reports count. A stop needs three reports in a row without movement, the angle is read fresh before centring, and the centre is set only once a fresh report shows the steering there.
+- **Then the WiFi again:** the first automatic centring on the car gave up after 1.3 s, because the reports had stalled for over a second (the link had paused 9 times on that connection). Failing after a second was too strict for this WiFi. Now a stall of more than half a second stops the motor, so it never turns blind, and the search waits up to 4 s for the reports to come back, then carries on from where the steering is.
+- **Centring by itself:** since the centre is lost with every restart, the console centres the steering again the first time Motors comes on after PowerShock starts, once it has been measured by hand. It can't ask the brick whether it restarted without changing the protocol, so it takes a link down for 15 s or more (Java alone needs 10-30 s to start) as a possible restart. The car doesn't drive while the steering searches: with the wheels at an unknown angle, it shouldn't.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

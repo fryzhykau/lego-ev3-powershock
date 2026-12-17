@@ -21,7 +21,9 @@ CONFIG = os.path.join(HERE, "calibration.json")
 
 STEER_SPEED = 15      # % of top speed while feeling for an end stop: gentle on the steering
 STILL_DEG = 2         # turning less than this ...
-STILL_S = 0.6         # ... for this long: it has reached the stop
+STILL_READINGS = 3    # ... across this many fresh readings in a row (the brick sends 4 a second): it's at the stop
+PAUSE_S = 0.5         # the latest reading is older than this: the link has stalled; stop the motor and wait
+READING_WAIT_S = 4.0  # ... and give up if no fresh reading comes for this long (on a real car, WiFi stalled >1 s)
 SIDE_LIMIT_S = 6.0    # s: give up on one side after this (no end stop?)
 MARGIN = 4            # degrees kept clear of each end stop
 TURN_SPEED = 25       # % drive speed while measuring the turning circle
@@ -140,15 +142,17 @@ class Calibration:
         with self.lock:
             self.job = dict(kw) if kw else None
 
-    def find_steer(self, port, send, tacho, sleep=time.sleep, clock=time.monotonic):
+    def find_steer(self, port, send, reading, sleep=time.sleep, clock=time.monotonic, auto=False):
         """Feels for both end stops of the steering motor on `port`. send(line) sends a motor test
-        line; tacho() is its latest angle (or None). Returns the result, or raises RuntimeError."""
+        line; reading() is its latest angle and when that arrived, (tacho, at) on `clock`, or None.
+        auto: centring by itself after a restart, rather than asked for. Returns the result, or raises RuntimeError."""
+        how = "Centring: turning" if auto else "Turning"
         ends = []
         for direction, name in ((-1, "left"), (1, "right")):
             if self.abort.is_set():
                 raise RuntimeError("Stopped.")
-            self.set_job(what="steer", state="running", note=f"Turning the steering {name} to its end stop…")
-            ends.append(self._feel(port, direction, send, tacho, sleep, clock))
+            self.set_job(what="steer", state="running", auto=auto, note=f"{how} the steering {name} to its end stop…")
+            ends.append(self._feel(port, direction, send, reading, sleep, clock))
             if self.abort.is_set():
                 send(f"M {port} stop 0 50")
                 raise RuntimeError("Stopped.")
@@ -157,14 +161,17 @@ class Calibration:
         if span < 10:
             raise RuntimeError("The steering hardly moved. Is a motor on that port, and free to turn?")
         centre = (lo + hi) / 2
-        self.set_job(what="steer", state="running", note="Turning back to the centre…")
-        now = tacho()
-        if now is None or not send(f"M {port} rotate {int(round(centre - now))} 30"):
+        self.set_job(what="steer", state="running", auto=auto, note="Turning back to the centre…")
+        now = self._fresh(port, send, reading, clock(), sleep, clock)[0]
+        if not send(f"M {port} rotate {int(round(centre - now))} 30"):
             raise RuntimeError("Steering calibration was interrupted.")
         t0 = clock()
-        while clock() - t0 < 4 and abs((tacho() or 0) - centre) > 3 and not self.abort.is_set():
-            sleep(0.1)
+        while clock() - t0 < 4 and abs(self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre) > 3:
+            if self.abort.is_set():
+                raise RuntimeError("Stopped.")
         sleep(0.3)
+        if abs(self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre) > 3:
+            raise RuntimeError("The steering didn't get back to the centre, so it wasn't set. Try again.")
         if self.abort.is_set() or not send(f"M {port} zero 0 50"):
             raise RuntimeError("Steering calibration was interrupted.")
         each = span / 2
@@ -174,25 +181,55 @@ class Calibration:
         self.save()
         return result
 
-    def _feel(self, port, direction, send, tacho, sleep, clock):
-        start = tacho()
-        if start is None:
+    def _fresh(self, port, send, reading, after, sleep, clock):
+        """The reading (angle, at) that arrived after `after`. Over WiFi the brick's readings can
+        stall: an old one would call a stop that isn't there, or centre in the wrong place."""
+        start = clock()
+        while True:
+            r = reading()
+            if r is not None and r[1] > after:
+                return r
+            if clock() - start > READING_WAIT_S or self.abort.is_set():
+                send(f"M {port} stop 0 50")
+                raise RuntimeError("Stopped." if self.abort.is_set() else
+                                   "No fresh readings from the steering motor (a weak link to the brick?). "
+                                   "Nothing was changed: try again.")
+            sleep(0.05)
+
+    def _feel(self, port, direction, send, reading, sleep, clock):
+        r = reading()
+        if r is None:
             raise RuntimeError("No reading from the steering motor. Is the brick connected?")
-        last, moved_at, t0 = start, clock(), clock()
+        last, seen = r
+        still, t0 = 0, clock()
         while clock() - t0 < SIDE_LIMIT_S and not self.abort.is_set():
+            r = reading()
+            if r is None or clock() - r[1] > PAUSE_S:
+                # The link has stalled: don't turn blind. Stop, wait for it, and go on from where it is.
+                send(f"M {port} stop 0 50")
+                paused = clock()
+                last, seen = self._fresh(port, send, reading, paused, sleep, clock)
+                still, t0 = 0, t0 + (clock() - paused)
+                continue
             if not send(f"M {port} run {direction * STEER_SPEED} 50"):
                 raise RuntimeError("Steering calibration was interrupted.")
-            sleep(0.15)
-            now = tacho()
-            if now is None:
-                break
+            sleep(0.1)
+            r = reading()
+            if r is None:
+                continue
+            now, at = r
+            if at == seen:
+                continue  # nothing new from the brick yet: no evidence either way
+            seen = at
             if abs(now - last) >= STILL_DEG:
-                last, moved_at = now, clock()
-            elif clock() - moved_at >= STILL_S:
-                break
+                last, still = now, 0
+            else:
+                still += 1
+                if still >= STILL_READINGS:
+                    break
         send(f"M {port} stop 0 50")
         sleep(0.3)
-        return tacho() if tacho() is not None else last
+        return self._fresh(port, send, reading, clock(), sleep, clock)[0]
 
     # ---------- turning circle ----------
     def turn_result(self, side, travelled, lock_deg, base_cm):
