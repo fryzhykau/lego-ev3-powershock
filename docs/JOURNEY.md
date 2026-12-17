@@ -534,6 +534,13 @@ The hardest problems so far, grouped by where they came from.
 - **Safe with an old brick:** the roll command is sent as `s:0:f`. An older brick program reads the first part, 0, and brakes. A new command letter would have been ignored, leaving the motor running at its last speed.
 - **Every stop still brakes:** Stop, the handbrake, a dropped link and the brick's watchdog brake a rolling motor. The obstacle brake drives a rolling car again, slowed down, as it closes in.
 
+## Motors back on by themselves
+
+- **The problem:** on the real car the motors kept switching off. The console itself answered in a few milliseconds. The page was the problem: in the Claude app's browser pane it slows down or pauses when another part of the app is clicked, so its controls stopped arriving for 0.3 s and the console switched the motors off, as it should. The WiFi lost about 7% of pings to the brick too, which only pauses the motors.
+- **The old rule:** after any stop, Motors on stays off until it's turned on by hand. Safe, but every hiccup meant reaching for the laptop.
+- **The new rule (the owner's choice):** a stop nobody chose (a link drop, a page stall or lost focus, a lost controller) is undone by itself, but only once all is well again, within a minute, and with every stick, trigger and button let go, so the car can't leap off with a stick still held. A stop someone chose (Stop, Space, Esc, ✕, Options, the slider) stays. The console marks which kind each stop was, because it can't tell from the words alone: another console page may have pressed Stop.
+- **Considered instead:** Options on the controller to switch back on, with the sticks centred. One button press, but still a press.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

@@ -202,10 +202,34 @@ class LinkTest(unittest.TestCase):
             self.link._lost("timed out")  # the brick went away while wanted
         s.close()
         self.assertEqual(self.link.status()["stopWhy"], "the link to the brick dropped")
+        self.assertTrue(self.link.status()["stopAuto"])  # the page may switch Motors back on
         self.assertTrue(self.link.connect("127.0.0.1"))
         self.link.arm(self.link.status()["epoch"])
+        self.assertFalse(self.link.status()["stopAuto"])
         self.link.disconnect()
         self.assertEqual(self.link.status()["stopWhy"], "the console disconnected from the brick")
+        self.assertFalse(self.link.status()["stopAuto"])  # chosen: Motors stays off
+
+    def test_only_a_stall_is_an_automatic_stop_not_stop_pressed(self):
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        self.assertTrue(self.link.set_input(GO, epoch))
+        deadline = time.monotonic() + 2  # the page goes quiet: no more input
+        while self.link.status()["armed"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        st = self.link.status()
+        self.assertFalse(st["armed"])
+        self.assertTrue(st["stopAuto"])
+        self.assertIn("no driving input", st["stopWhy"])
+        self.assertFalse(self.link.set_input(GO, epoch))  # switching back on still needs a new arm
+        epoch = self.link.arm(st["epoch"])["epoch"]
+        self.assertFalse(self.link.status()["stopAuto"])
+        self.link.stop(why="Stop pressed")
+        st = self.link.status()
+        self.assertEqual(st["stopWhy"], "Stop pressed")
+        self.assertFalse(st["stopAuto"])
+        self.link.stop(why="a late automatic stop")  # already off: neither the reason nor the flag changes
+        self.assertEqual(self.link.status()["stopWhy"], "Stop pressed")
 
     def drive_until(self, epoch, done, limit):
         """Keeps the controls held forward, like the page, until done() or the time limit."""

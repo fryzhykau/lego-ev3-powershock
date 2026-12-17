@@ -98,7 +98,9 @@ ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa -
 
 ## Motors stay off after Stop
 
-- Turn **Motors** on again after Stop, a link drop, loss of page focus, or a controller that goes quiet. Motor tests and steering calibration also need Motors on. Choose **Keyboard** in the top bar if you have no controller connected.
+- Turn **Motors** on again after Stop, Space, Esc, ✕, Options or the slider. Motor tests and steering calibration also need Motors on.
+- After a link drop, a stalled page, loss of page focus, or a controller that goes quiet, the motors come back on by themselves within a minute. They wait until the page is in front again and every stick, trigger and button is let go. If they don't come back, let go of the controller completely, click the page, or check the link.
+- **Motors keep switching off by themselves:** the page has to send the controls several times a second. In the Claude app's browser pane it slows down or pauses whenever you click elsewhere. Open the console in a normal browser window and keep that window in front. Short pauses with Motors still on are the WiFi: move closer to the router. Choose **Keyboard** in the top bar if you have no controller connected.
 - Practice settings last until the console closes. After changing back to the brick, the console shows the brick's own controls, sizes and calibration. To carry over just the controls, speed and brake settings, use **Copy Practice controls to brick profile** in Setup while Practice is on.
 
 ## Things on the map from the camera

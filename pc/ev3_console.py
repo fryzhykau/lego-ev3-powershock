@@ -120,6 +120,7 @@ class Link:
         self.epoch = 0  # changes on Stop, re-arm and disconnect
         self.armed = False
         self.stop_why = None  # why the motors last went off, for the page: it may not have asked
+        self.stop_auto = False  # they went off by themselves (a stall or a dropped link), not by anyone's choice
         self.out = {}
         self.sent = 0
         self.rate = 0.0
@@ -147,6 +148,7 @@ class Link:
             self.epoch += 1
             self.armed = True
             self.stop_why = None
+            self.stop_auto = False
             self.inp_at = time.monotonic()
             return {"ok": True, "epoch": self.epoch}
 
@@ -175,6 +177,7 @@ class Link:
             self.drops += 1
         if self.armed:
             self.stop_why = "the link to the brick dropped" if self.want else "the console disconnected from the brick"
+            self.stop_auto = bool(self.want)
         self.sock, self.error = None, err
         self.holding = False
         self._disarm()
@@ -182,12 +185,13 @@ class Link:
         if self.on_lost:
             self.on_lost()
 
-    def stop(self, epoch=None, why="Stop pressed"):
+    def stop(self, epoch=None, why="Stop pressed", auto=False):
+        """auto: nobody chose this stop (the page went quiet), so the page may switch the motors back on."""
         with self.lock:
             if epoch is not None and (not self.armed or epoch != self.epoch):
                 return None
             if self.armed:
-                self.stop_why = why
+                self.stop_why, self.stop_auto = why, auto
             self._disarm()
             self.stopping = True
             s, epoch = self.sock, self.epoch
@@ -487,6 +491,7 @@ class Link:
                 "epoch": self.epoch,
                 "armed": self.armed,
                 "stopWhy": self.stop_why,
+                "stopAuto": self.stop_auto,
                 "practice": self.practice,
                 "telemetry": self.telemetry if self.sock and time.monotonic() - self.telemetry_at < 2.0 else None,
                 # per port: ["s", pct] or ["p", deg, speed] or null
@@ -560,7 +565,7 @@ class Link:
             # top speed against the battery, learned from driving straight at full power
             self.cal.observe(power, straight, self.world.speed, volts, t0)
             if expired:
-                self.stop(epoch, "no driving input from the page for 0.3 s: it was busy, in the background, or closed")
+                self.stop(epoch, "no driving input from the page for 0.3 s: it was busy, in the background, or closed", auto=True)
             elif s:
                 last_retry = 0.0  # if this link drops, try again at once
                 if not direct and (not quiet or hold_starts) and self._send(s, epoch, mapping.line(res)):
@@ -1386,7 +1391,8 @@ class Handler(BaseHTTPRequestHandler):
             inp["hand"] = bool(b.get("hand"))  # handbrake: the drive motors brake, steering stays
             inp["pad"] = b.get("src", "pad") == "pad"  # calibration is for the real controller only
             ok = drive.set_input(inp, epoch)
-            return self._json({"ok": ok, "rearm": not ok, "why": None if ok else drive.stop_why})
+            return self._json({"ok": ok, "rearm": not ok, "why": None if ok else drive.stop_why,
+                               "auto": not ok and drive.stop_auto})
         elif self.path == "/api/mapping":
             try:
                 m = mapping.validate(b.get("mapping"))

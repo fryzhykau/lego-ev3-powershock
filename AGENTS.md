@@ -60,7 +60,7 @@ The repository is public. Before every commit:
 ### 2. Safety: a robot must never move unexpectedly
 
 - **Motors stop** within 500 ms when commands stop (brick watchdog), at once when the connection drops, and when the controller disconnects or the page loses focus.
-- **After a dropped link,** **Motors on** stays off until the user turns it on again.
+- **After an automatic stop** (a dropped link, a stalled or unfocused page, a lost controller), **Motors on** comes back by itself only within 60 s, only once the link, page and controller are fine again, and only with every stick, trigger and button let go. A stop the user chose (Stop, Space, Esc, ✕, Options, the slider) keeps it off until the user turns it on again.
 - **Stop always wins:** a late input message must not undo it.
 - **The obstacle brake** (`pc/brake.py`) runs after the controls mapping and only ever takes speed away. With no fresh sensor reading, it stops driving towards the obstacle. The same goes for the camera when it's the only thing watching.
 - **Brick-side limits:**
