@@ -110,6 +110,27 @@ class BrakeTest(unittest.TestCase):
         res = {"A": None, "B": ("s", -60), "C": ("s", -60), "D": ("p", 30, 60)}
         self.assertEqual(self.run_(res, eye(5), lay=CAR), res)
 
+    def test_a_freely_rolling_car_is_braked_too(self):
+        rolling = {"A": None, "B": ("f", 80), "C": ("f", 80), "D": ("p", 0, 60)}
+        self.assertEqual(self.run_(rolling, eye(70, hit=False), lay=CAR), rolling)  # clear road: rolls on
+        self.k = b.Brake()
+        out = self.run_(rolling, eye(27.5), lay=CAR)
+        self.assertEqual((out["B"], out["C"]), (("s", 40), ("s", 40)))  # driven again, slowed: not left to roll on
+        self.assertTrue(self.k.state["braking"])
+        self.k = b.Brake()
+        out = self.run_(rolling, eye(10), lay=CAR)
+        self.assertEqual((out["B"], out["C"]), (("s", 0), ("s", 0)))
+        self.k = b.Brake()
+        out = self.run_(rolling, eye(70, hit=False, age=2.0), lay=CAR)  # can't see: stop rather than roll on
+        self.assertEqual((out["B"], out["C"]), (("s", 0), ("s", 0)))
+        self.k = b.Brake()
+        backwards = dict(rolling, B=("f", -80), C=("f", -80))
+        self.assertEqual(self.run_(backwards, eye(10), lay=CAR), backwards)  # rolling away from it
+
+    def test_a_freely_rolling_tank_is_braked_too(self):
+        out = self.run_({"A": None, "B": ("f", 80), "C": ("f", 80), "D": None}, eye(10))
+        self.assertEqual(out, tank(0, 0))
+
     def test_allows_for_driving_since_the_reading(self):
         # 30 cm away when read 0.2 s ago, driving at 40 cm/s: now about 16 cm away
         out = self.run_(tank(80, 80), eye(30, age=0.2, speed=40))

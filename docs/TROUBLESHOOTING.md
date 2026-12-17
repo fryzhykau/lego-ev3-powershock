@@ -70,6 +70,10 @@ ssh -o KexAlgorithms=+diffie-hellman-group1-sha1 -o HostKeyAlgorithms=+ssh-rsa -
 
 - Once opened, a motor reports its position (`getTachoCount`, degrees), speed (`getRotationSpeed`, degrees/s) and `isStalled()`. The receiver includes these in its status line, and the console turns each 3D motor hub to the real position.
 - There's no electronic spec sheet: the brick only knows large vs medium (device type 7 / 8). The console shows LEGO's published figures by type.
+- **Free roll is on but the car still stops when you let go:**
+  - The brick program is older than free roll. It reads the free roll command as a stop and brakes, by design. Upload the latest build.
+  - Or the console isn't getting fresh motor readings (a weak link). It needs a reading from the last 0.6 s to know how fast the wheels turn, and without one it drives as if free roll were off.
+- **Pulling the stick back with free roll on stops the car but doesn't reverse:** that's how it works. Centre the stick once, then pull back again to reverse.
 
 ## DualShock 4 battery, model and firmware
 

@@ -20,6 +20,16 @@ The handbrake (Circle, or F on the keyboard: inp["hand"]) sends 0 to every motor
 while it's held, so they brake, and leaves steering alone. The throttle keeps ramping underneath,
 so letting go puts the power straight back: lock the rear wheels in a turn and the car slides.
 
+Free roll ("coast" on a speed or drive port) makes the throttle work like a car's:
+  - stick at the centre: the motors go slack and the car rolls on, instead of being slowed down
+  - stick the other way while it rolls: it brakes, harder the further the stick goes
+  - braked to a stop with the stick still back: it stays stopped; centre the stick, then pull
+    back again to reverse, as on a hobby car's speed control
+  - throttle again while rolling: the ramp starts from the speed the wheels really turn at
+It needs to know how fast each motor really turns (step()'s actual); without that the port
+drives as if free roll were off. A slack motor is sent as "s:0:f", which a brick program from
+before free roll reads as 0 and brakes: never as "keep going".
+
 Inputs are named: LX, LY, RX, RY (stick axes, Y positive = pushed up), L2, R2 (0..1),
 "R2-L2" (gas and brake on the triggers, like driving games), or "none".
 
@@ -116,6 +126,8 @@ def validate(m):
         if mode != "off":
             pc["invert"] = bool(c.get("invert", False))
             pc["smooth"] = _num(c.get("smooth", 0), 0, 3)
+        if mode in ("drive", "speed"):
+            pc["coast"] = bool(c.get("coast", False))
         if mode == "drive":
             pc["side"] = "right" if c.get("side") == "right" else "left"
             pc["max"] = _num(c.get("max", 100), 0, 100)
@@ -289,6 +301,9 @@ def read_axis(name, inp, sticks=None):
     return 0.0
 
 
+ROLL_STILL = 3.0  # % of top speed: a motor turning slower than this counts as standing still
+BRAKE_S = 0.4     # s from full speed to a stop with the stick fully back, under free roll
+
 TRIGGERS = ("L2", "R2", "R2-L2")
 TRIGGER_REST = 0.05  # a trigger pressed less than this is let go
 
@@ -315,6 +330,11 @@ class Mapper:
         # R2 drives only once it has been let go since the motors went on or anything stopped them:
         # a trigger still held from before mustn't move the robot the moment the motors switch on
         self.trigger_ready = False
+        self.stick = {}  # how far each speed port's stick is pushed, 0..1, from the last targets()
+        # free roll, per port: None (driven), "coast" (slack), "brake", or "held" (braked to a stop,
+        # stick still back), with the direction it was rolling in while braking or held
+        self.roll = {p: None for p in PORTS}
+        self.roll_dir = {p: 0 for p in PORTS}
 
     def set_mapping(self, mapping):
         """Ports keep their smoothed value unless their mode changed, so moving a slider
@@ -340,15 +360,19 @@ class Mapper:
         n = max(1.0, abs(left), abs(right))
         left, right = left / n, right / n
         out = {}
+        self.stick = {}
         for p, c in m["ports"].items():
             mode = c["mode"]
             sign = -1.0 if c.get("invert") else 1.0
             if mode == "drive":
-                out[p] = ("s", sign * (left if c["side"] == "left" else right) * scale * c["max"])
+                v = left if c["side"] == "left" else right
+                self.stick[p] = abs(v)
+                out[p] = ("s", sign * v * scale * c["max"])
             elif mode == "speed":
                 v = read_axis(c["input"], inp, st)
                 if c["input"] == d["throttle"]:
                     v = max(-1.0, min(1.0, v + trig))
+                self.stick[p] = abs(v)
                 out[p] = ("s", sign * v * scale * c["max"])
             elif mode == "position":
                 out[p] = ("p", sign * read_axis(c["input"], inp, st) * c["range"])
@@ -356,9 +380,45 @@ class Mapper:
                 out[p] = None
         return out
 
-    def step(self, inp, dt, stop=False):
-        """Advances one tick. inp None means no input (motors off / page gone).
-        Returns {port: ("s", pct) | ("p", deg, speed_pct) | None}."""
+    def _roll(self, p, goal, a, dt):
+        """Free roll for one speed port: ("f", a) to let it roll, ("s", pct) to brake or hold it, or
+        None to drive it as usual. a: how fast the motor really turns, in % like the commands."""
+        moving = abs(a) >= ROLL_STILL
+        state, d = self.roll[p], self.roll_dir[p]
+        back = goal != 0 and (goal > 0) != (d > 0)  # stick against the way it was rolling
+        if state == "held":
+            if back:
+                self.value[p] = 0.0
+                return ("s", 0)  # stays stopped until the stick comes back to the centre
+            state = None
+        if state == "brake" and not back:
+            state = None
+        if state != "brake" and goal != 0 and moving and (goal > 0) != (a > 0):
+            state, d = "brake", 1 if a > 0 else -1
+            self.value[p] = a
+        self.roll_dir[p] = d
+        if state == "brake":
+            v = abs(self.value[p]) - 100.0 / BRAKE_S * dt * min(1.0, self.stick.get(p, 1.0))
+            if v < ROLL_STILL:
+                self.roll[p], self.value[p] = "held", 0.0
+                return ("s", 0)
+            self.roll[p], self.value[p] = "brake", v * d
+            return ("s", int(round(v * d)))
+        if goal == 0:
+            self.roll[p], self.value[p], self.roll_dir[p] = "coast", a, (1 if a > 0 else -1 if a < 0 else 0)
+            return ("f", int(round(a)))
+        if state == "coast":
+            self.value[p] = a  # throttle again while rolling: ramp from where the wheels are
+        self.roll[p] = None
+        self.roll_dir[p] = 1 if goal > 0 else -1
+        return None
+
+    def step(self, inp, dt, stop=False, actual=None):
+        """Advances one tick. inp None means no input (motors off / page gone). actual: how fast
+        each motor really turns, {port: % of top speed, in the port's own direction}, or None
+        when that isn't known (free roll then stays off).
+        Returns {port: ("s", pct) | ("f", pct) | ("p", deg, speed_pct) | None}; "f" lets the
+        motor roll freely, with how fast it turns."""
         result = {}
         if inp is None or stop:
             self.trigger_ready = False
@@ -377,6 +437,16 @@ class Mapper:
             else:
                 goal = t[1] if (t and not stop) else 0.0
                 full = 100.0
+            a = (actual or {}).get(p)
+            # Stop, no input and the handbrake always brake: free roll never takes over from them
+            rolls = (mode != "position" and c.get("coast") and a is not None
+                     and inp is not None and not stop and not inp.get("hand"))
+            if not rolls:
+                self.roll[p], self.roll_dir[p] = None, 0
+            r = self._roll(p, goal, float(a), dt) if rolls else None
+            if r is not None:
+                result[p] = r
+                continue
             if stop or inp is None:
                 if mode != "position":
                     self.value[p] = 0.0  # stopping is immediate
@@ -400,7 +470,7 @@ class Mapper:
             r = result.get(c.get("leader")) if c["mode"] == "follow" else None
             if r is not None:
                 sign = -1 if c.get("invert") else 1
-                result[p] = ("s", r[1] * sign) if r[0] == "s" else ("p", r[1] * sign, r[2])
+                result[p] = (r[0], r[1] * sign) if r[0] in ("s", "f") else ("p", r[1] * sign, r[2])
         return result
 
 
@@ -413,6 +483,8 @@ def line(result):
             parts.append(f"{p}=-")
         elif r[0] == "s":
             parts.append(f"{p}=s:{r[1]}")
+        elif r[0] == "f":
+            parts.append(f"{p}=s:0:f")  # rolls freely; an older brick reads s:0 and brakes
         else:
             parts.append(f"{p}=p:{r[1]}:{r[2]}")
     return "P " + " ".join(parts)

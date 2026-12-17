@@ -1844,14 +1844,14 @@ $("motorRow").innerHTML = MOTOR_PORTS.map((p) => `<div class="sock" data-p="${p}
 $("sensorRow").innerHTML = SENSOR_PORTS.map((p) => `<div class="sock" data-p="${p}"><span class="hole"></span><span class="lbl">${p.slice(1)}</span><div class="mount"></div></div>`).join("");
 $("meters").innerHTML = ["A", "B", "C", "D"].map((p) => `<div class="meter"><b>${p}</b><div class="cells">${"<i></i>".repeat(20)}</div><span class="num">0</span></div>`).join("");
 const meters = [...document.querySelectorAll(".meter")];
-// sending: {A: ["s", pct] | ["p", deg, speed] | null, ...}
+// sending: {A: ["s", pct] | ["f", pct] (rolls freely, at the speed it turns) | ["p", deg, speed] | null, ...}
 function outPct(p, v) {
   if (!v) return 0;
-  if (v[0] === "s") return v[1];
+  if (v[0] === "s" || v[0] === "f") return v[1];
   const c = currentMapping() && currentMapping().ports[p];
   return c && c.range ? Math.round(v[1] / c.range * 100) : 0;
 }
-function outText(v) { return !v ? "–" : v[0] === "s" ? (v[1] > 0 ? "+" : "") + v[1] : v[1] + "°"; }
+function outText(v) { return !v ? "–" : v[0] === "f" ? "rolls" : v[0] === "s" ? (v[1] > 0 ? "+" : "") + v[1] : v[1] + "°"; }
 function setMeters(sending) {
   const ps = ["A", "B", "C", "D"];
   meters.forEach((m, i) => {
@@ -2346,6 +2346,8 @@ function portCard(p, c, cp, ports) {
       <label class="field"><span>Turns up to</span>${range(`${p}.range`, c.range, 5, 180, 5, "°")}</label>
       <label class="field"><span>Turn speed</span>${range(`${p}.speed`, c.speed, 5, 100, 5, "%")}</label>`;
   if (c.mode !== "off" && c.mode !== "follow") f += `<label class="field"><span>Smoothing</span>${range(`${p}.smooth`, c.smooth, 0, 2, 0.1, " s")}</label>
+      ${c.mode === "drive" || c.mode === "speed" ? `<label class="field"><span>Letting go</span><span><label class="toggle"><input type="checkbox" data-k="${p}.coast" ${c.coast ? "checked" : ""}><span class="track"></span><span>Free roll</span></label></span></label>
+      ${c.coast ? `<p class="help">Stick at the centre: the motor goes slack and the robot rolls on. Stick the other way while it rolls: it brakes, harder the further you push. Once stopped, centre the stick and push again to reverse. Stop and the handbrake still brake at once, and the obstacle brake still slows it.</p>` : ""}` : ""}
       <label class="field"><span>Direction</span><span><label class="toggle"><input type="checkbox" data-k="${p}.invert" ${c.invert ? "checked" : ""}><span class="track"></span><span>Reversed</span></label></span></label>
       <div class="outline"><span>Now sending</span><span class="outbar"><i data-out="${p}"></i></span><output data-outv="${p}">–</output></div>`;
   if (c.mode === "position") f += `<div class="field" style="align-items:start"><span>Centre</span><div style="display:grid;gap:6px">

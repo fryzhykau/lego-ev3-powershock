@@ -286,7 +286,7 @@ class TriggerThrottleTest(unittest.TestCase):
 
 
 STEER = {"mode": "position", "invert": False, "smooth": 0.3, "input": "LX", "range": 45, "speed": 60}
-THROTTLE = {"mode": "speed", "invert": False, "smooth": 0.8, "input": "RY", "max": 100}
+THROTTLE = {"mode": "speed", "invert": False, "smooth": 0.8, "coast": False, "input": "RY", "max": 100}
 
 
 def car(**ports):
@@ -350,6 +350,72 @@ class FitTest(unittest.TestCase):
         f = mp.fit(m, {"B": "large", "C": "large"})
         self.assertEqual(f["ports"]["B"]["mode"], "speed")  # driving takes the first large motor
         self.assertEqual(f["ports"]["C"]["mode"], "position")  # and steering what's left
+
+
+class FreeRollTest(unittest.TestCase):
+    """Free roll: let go and the car rolls on; the stick the other way brakes, as hard as it's pushed."""
+
+    def setUp(self):
+        ports = {"A": {"mode": "position", "input": "LX", "range": 45, "speed": 60, "smooth": 0},
+                 "B": {"mode": "speed", "input": "RY", "max": 100, "smooth": 0.8, "coast": True},
+                 "C": {"mode": "follow", "leader": "B", "invert": True}, "D": {"mode": "off"}}
+        self.m = mp.Mapper(mp.validate(dict(mp.CAR, ports=ports, speed={"base": 100, "boost": "none"})))
+
+    def go(self, ry, a, dt=0.02, **kw):
+        return self.m.step(inp(ry=ry, **kw), dt, actual={"B": a})
+
+    def test_off_unless_chosen(self):
+        self.assertFalse(mp.validate(mp.CAR)["ports"]["B"]["coast"])
+        self.assertNotIn("coast", mp.validate(mp.CAR)["ports"]["D"])  # steering has no free roll
+
+    def test_letting_go_rolls_on_and_followers_roll_too(self):
+        r = self.go(0, 70.4)
+        self.assertEqual(r["B"], ("f", 70))
+        self.assertEqual(r["C"], ("f", -70))
+        self.assertEqual(mp.line(r), "P A=p:0:60 B=s:0:f C=s:0:f D=-")  # an older brick reads s:0 and brakes
+
+    def test_without_the_real_speed_it_drives_as_before(self):
+        self.m.value["B"] = 80.0
+        r = self.m.step(inp(ry=0), 0.02, actual=None)
+        self.assertEqual(r["B"], ("s", 78))  # ramps down under control, as with free roll off
+
+    def test_throttle_again_ramps_from_the_real_speed(self):
+        self.go(0, 70)
+        self.assertEqual(self.go(-1, 70)["B"], ("s", 72))  # 70 plus one step of the 0.8 s ramp, not from 0
+
+    def test_stick_back_brakes_harder_the_further_it_goes(self):
+        self.go(0, 80)
+        full = self.go(1, 80)["B"][1]
+        self.m = self.m.__class__(self.m.mapping)
+        self.go(0, 80)
+        half = self.go(0.5, 80)["B"][1]
+        self.assertEqual(full, 75)   # 100% in BRAKE_S = 0.4 s: 5 a tick at full stick
+        self.assertEqual(half, 78)   # half as hard
+        self.assertGreater(full, 0)  # never reverses while it still rolls
+
+    def test_braked_to_a_stop_it_reverses_only_after_the_stick_comes_back(self):
+        self.go(0, 50)
+        for _ in range(30):
+            r = self.go(1, 50)  # the wheels keep reporting the old speed: braking still runs out
+        self.assertEqual(r["B"], ("s", 0))
+        self.assertEqual(self.go(1, 0)["B"], ("s", 0))  # stopped and held, stick still back
+        self.assertEqual(self.go(0, 0)["B"][0], "f")
+        self.assertLess(self.go(1, 0)["B"][1], 0)  # pushed again: reverse
+
+    def test_braking_while_rolling_backwards_too(self):
+        self.go(0, -60)
+        self.assertEqual(self.go(-1, -60)["B"], ("s", -55))
+
+    def test_driving_backwards_from_a_standstill_is_not_braking(self):
+        self.assertLess(self.go(1, 0)["B"][1], 0)
+
+    def test_stop_handbrake_and_no_input_always_brake(self):
+        self.go(0, 70)
+        self.assertEqual(self.m.step(inp(ry=0), 0.02, stop=True, actual={"B": 70})["B"], ("s", 0))
+        self.go(0, 70)
+        self.assertEqual(self.go(0, 70, hand=True)["B"], ("s", 0))
+        self.go(0, 70)
+        self.assertEqual(self.m.step(None, 0.02, actual={"B": 70})["B"], ("s", 0))
 
 
 if __name__ == "__main__":

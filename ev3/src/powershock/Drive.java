@@ -37,6 +37,8 @@ public final class Drive {
     private final boolean[] testRotating = new boolean[4];
     /** When each motor was told to stop, or 0 once it floats (or is moving). */
     private final long[] stoppedAt = new long[4];
+    /** Rolling freely on the PC's say-so: a stop for any reason (the watchdog included) brakes it. */
+    private final boolean[] rolling = new boolean[4];
 
     /** Opens motors on ports where one has been plugged in. Call a few times a second. */
     public void refresh() {
@@ -73,6 +75,7 @@ public final class Drive {
 
     /** Stops a motor now; refresh() lets it float a moment later. */
     private void brake(int i) {
+        rolling[i] = false;
         motors[i].stop(true);
         stoppedAt[i] = System.currentTimeMillis();
     }
@@ -176,6 +179,7 @@ public final class Drive {
      * One port under the PC's controls mapping:
      *   's', pct          run at pct (-100..100)
      *   'p', deg, speed   turn to deg (relative to the centre set with zero) at speed %
+     *   'f'               roll freely: the motor goes slack and the robot rolls on
      *   '-'               not controlled by the mapping: stopped if it was moving, then left alone
      */
     public void command(int i, char mode, int a, int b) {
@@ -183,8 +187,18 @@ public final class Drive {
         if (m == null || testing(i)) {
             return;
         }
+        if (mode == 'f') {
+            posActive[i] = false;
+            if (!rolling[i]) {
+                m.flt(true);
+                rolling[i] = true;
+            }
+            stoppedAt[i] = 0;
+            lastDir[i] = 0;
+            return;
+        }
         if (mode == '-') {
-            if (lastDir[i] != 0 || posActive[i]) {
+            if (lastDir[i] != 0 || posActive[i] || rolling[i]) {
                 posActive[i] = false;
                 brake(i); // then floats: a port the controls don't use mustn't hold anything
             }
@@ -199,6 +213,7 @@ public final class Drive {
             a = Math.max(-MAX_ANGLE, Math.min(MAX_ANGLE, a));
             int speed = Math.max(5, Math.min(100, b));
             if (!posActive[i] || Math.abs(a - posTarget[i]) >= 1) {
+                rolling[i] = false;
                 stoppedAt[i] = 0; // steering holds its angle
                 m.setSpeed(speed * m.getMaxSpeed() / 100f);
                 m.rotateTo(a, true);
@@ -281,10 +296,11 @@ public final class Drive {
         }
         int dir = Integer.signum(pct);
         if (dir == 0) {
-            if (lastDir[i] != 0) {
-                brake(i);
+            if (lastDir[i] != 0 || rolling[i]) {
+                brake(i); // also ends free roll: a lost PC or the watchdog stops a rolling robot too
             }
         } else {
+            rolling[i] = false;
             stoppedAt[i] = 0;
             m.setSpeed(Math.abs(pct) * m.getMaxSpeed() / 100f);
             if (dir != lastDir[i]) {

@@ -57,6 +57,32 @@ def clamp100(v):
     return max(-100, min(100, int(v)))
 
 
+SPIN_DPS_PER_VOLT = 100.0  # leJOS's top speed for a motor: 100°/s per volt of battery
+SPIN_MIN_S, SPIN_MAX_S = 0.1, 1.0  # readings closer together are a burst; further apart, too old to trust
+SPIN_FRESH_S = 0.6  # free roll trusts a measured speed this long, then drives as if it were off
+
+
+def spin(since, last, t, now):
+    """How fast each motor really turns, in % of top speed: {port: pct}. From how far its tacho moved
+    between status lines, not the speed the brick reports, which comes from its speed control and
+    may not follow a motor that rolls freely. since: {port: (tacho, at)}, updated here."""
+    volts = (t.get("battery") or {}).get("volts") or 8.0
+    top = max(1.0, volts * SPIN_DPS_PER_VOLT)
+    out = {}
+    for p, m in (t.get("motors") or {}).items():
+        if not isinstance(m.get("tacho"), (int, float)):
+            continue
+        prev = since.get(p)
+        if prev and now - prev[1] < SPIN_MIN_S:
+            if p in last:
+                out[p] = last[p]
+            continue
+        since[p] = (m["tacho"], now)
+        if prev and now - prev[1] <= SPIN_MAX_S:
+            out[p] = max(-150.0, min(150.0, (m["tacho"] - prev[0]) / (now - prev[1]) / top * 100))
+    return out
+
+
 class Link:
     """The TCP connection to the brick plus the 50 Hz sender thread."""
 
@@ -81,6 +107,8 @@ class Link:
         self.on_fit = None  # saves a fitted mapping; only the console's own link does
         self.on_lost = None  # told when the link drops, so the brick's details are checked again at once
         self.brick_version = None  # from the receiver's "V <version>" line; None for versions before 0.7.0
+        self.spin = {}       # how fast each motor really turns, % of top speed, from its tacho (free roll)
+        self.spin_from = {}  # {port: (tacho, at)}: the reading that speed is measured from
         self.world = worldmap.WorldMap(None) if practice else worldmap.WorldMap()
         # Controls mapping: the page sends raw controller input; the mapping turns it into
         # per-port commands here, 50 times a second, with smoothing.
@@ -376,6 +404,7 @@ class Link:
                             return
                         t["wrong"] = self.port_check.update(t["ports"], time.monotonic())
                         self.telemetry, self.telemetry_at = t, time.monotonic()
+                        self.spin = spin(self.spin_from, self.spin, t, self.telemetry_at)
                         m = self.mapper.mapping
                     self.world.feed(t, m)
                     self._fit(t, time.monotonic())
@@ -490,7 +519,8 @@ class Link:
                 expired = self.armed and t0 - self.inp_at >= INPUT_STALE_S
                 inp = None if expired else self.inp
                 m = self.mapper.mapping
-                res = self.mapper.step(inp, dt, stop=bool(inp and inp.get("stop")))
+                actual = self.spin if s is not None and t0 - self.telemetry_at < SPIN_FRESH_S else None
+                res = self.mapper.step(inp, dt, stop=bool(inp and inp.get("stop")), actual=actual)
                 if inp is None:
                     res = dict.fromkeys(mapping.PORTS)
                 lay = worldmap.layout(m)
@@ -597,6 +627,7 @@ def _box(x0, y0, x1, y1):
 
 
 # The practice robot's room, in cm. It starts at (0, 0) facing +x, with a box just ahead.
+PRACTICE_ROLL_S = 1.0  # s: how quickly a freely rolling practice motor slows down (to about a third)
 PRACTICE_ROOM = _box(-60, -90, 220, 90) + _box(70, -10, 100, 30) + _box(140, -75, 175, -45)
 
 
@@ -758,6 +789,8 @@ class FakeEV3:
                         c = pcmd[k]
                         if c[0] == "s":
                             v = c[1] / 100 * max_dps[k]
+                        elif c[0] == "f":  # rolls on, slowing down by itself
+                            v = speeds.get(k, 0.0) * math.exp(-dt / PRACTICE_ROLL_S)
                         else:  # turn to an angle and hold it
                             err = c[1] - tacho[k]
                             top = c[2] / 100 * max_dps[k]
@@ -775,7 +808,7 @@ class FakeEV3:
                 # where the pretend robot really is in the practice room, using the default robot size
                 if any(c[0] == "p" for c in pcmd.values()):
                     steer = next(k for k, c in sorted(pcmd.items()) if c[0] == "p")
-                    lay = {"type": "car", "drive": {k: 1 for k, c in pcmd.items() if c[0] == "s"}, "steer": (steer, 1)}
+                    lay = {"type": "car", "drive": {k: 1 for k, c in pcmd.items() if c[0] in ("s", "f")}, "steer": (steer, 1)}
                 else:
                     lay = {"type": "tank", "left": {"B": 1}, "right": {"C": 1}}
                 # the wheels point where the steering really is: halfway between its end stops is straight
@@ -831,7 +864,9 @@ class FakeEV3:
                             k, _, v = item.partition("=")
                             parts = v.split(":")
                             try:
-                                if parts[0] == "s":
+                                if parts[0] == "s" and parts[2:3] == ["f"]:
+                                    pcmd[k] = ("f",)
+                                elif parts[0] == "s":
                                     pcmd[k] = ("s", int(parts[1]))
                                 elif parts[0] == "p":
                                     pcmd[k] = ("p", int(parts[1]), int(parts[2]))

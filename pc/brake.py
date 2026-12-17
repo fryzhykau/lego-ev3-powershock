@@ -64,7 +64,8 @@ def factor(dist, stop, slow):
 
 
 def _sides(res, lay):
-    """The drive ports' speeds, as the robot sees them: forward is positive. {port: (side, speed, sign)}."""
+    """The drive ports' speeds, as the robot sees them: forward is positive. {port: (side, speed, sign)}.
+    A port rolling freely ("f") counts at the speed it turns, so the brake slows it like a driven one."""
     out = {}
     if not lay:
         return out
@@ -72,7 +73,7 @@ def _sides(res, lay):
     for side, ports in groups:
         for p, sign in ports.items():
             r = res.get(p)
-            if r and r[0] == "s":
+            if r and r[0] in ("s", "f"):
                 out[p] = (side, r[1] * sign, sign)
     return out
 
@@ -197,8 +198,8 @@ class Brake:
         sides = _sides(res, lay)
         moving = False
         if not lay:
-            out = {p: ("s", 0) if v and v[0] == "s" else v for p, v in res.items()}
-            moving = any(v and v[0] == "s" and v[1] for v in res.values())
+            out = {p: ("s", 0) if v and v[0] in ("s", "f") else v for p, v in res.items()}
+            moving = any(v and v[0] in ("s", "f") and v[1] for v in res.values())
         elif lay["type"] == "tank":
             left = [v for s, v, _ in sides.values() if s == "left"]
             right = [v for s, v, _ in sides.values() if s == "right"]
@@ -208,14 +209,16 @@ class Brake:
                     # take away only the forward part; the turning part stays, so it can turn on the spot
                     cut = ahead * (1.0 - a)
                     moving = abs(ahead) > 0.5
-                    for p, (s, v, sign) in sides.items():
-                        out[p] = ("s", int(round((v - cut) * sign)))
+                    if a < 1.0:  # a rolling motor is driven again here: slowed down, not left to roll on
+                        for p, (s, v, sign) in sides.items():
+                            out[p] = ("s", int(round((v - cut) * sign)))
         else:
             vals = [v for _, v, _ in sides.values()]
             if vals and sum(vals) / len(vals) * face > 0:
                 moving = abs(sum(vals) / len(vals)) > 0.5
-                for p, (s, v, sign) in sides.items():
-                    out[p] = ("s", int(round(v * a * sign)))
+                if a < 1.0:
+                    for p, (s, v, sign) in sides.items():
+                        out[p] = ("s", int(round(v * a * sign)))
         name = "blind" if blind else "stop" if a <= 0.0 else "slow" if a < 1.0 else "clear"
         given = forward(out, lay)
         self.state = {"state": name, "dist": None if dist is None else round(max(0.0, dist), 1),

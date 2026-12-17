@@ -86,6 +86,47 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(result, [False])
         self.assertFalse(stop.is_alive())
 
+    def test_free_roll_rolls_on_and_stop_still_brakes(self):
+        ports = {"A": {"mode": "position", "input": "LX", "range": 45, "speed": 60},
+                 "B": {"mode": "speed", "input": "RY", "smooth": 0, "coast": True},
+                 "C": {"mode": "follow", "leader": "B"}}
+        # the obstacle brake off: the practice room's walls would slow it down
+        self.link.set_mapping(c.mapping.validate(
+            {"speed": {"base": 100, "boost": "none"}, "brake": {"on": False}, "ports": ports}))
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+
+        def feed(inp, secs):
+            end = time.monotonic() + secs
+            while time.monotonic() < end:
+                self.assertTrue(self.link.set_input(inp, epoch))
+                time.sleep(0.05)
+
+        def b_speed():
+            return ((self.link.status()["telemetry"] or {}).get("motors") or {}).get("B", {}).get("speed", 0)
+
+        feed(GO, 1.0)
+        self.assertGreater(b_speed(), 500)
+        feed(dict(GO, ry=0.0), 0.4)
+        self.assertEqual(self.link.status()["sending"]["B"][0], "f")  # let go: it rolls
+        self.assertGreater(b_speed(), 100)  # still turning, slowing down by itself
+        self.assertTrue(self.link.stop())
+        deadline = time.monotonic() + 1.0
+        while b_speed() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(b_speed(), 0)  # Stop brakes a rolling robot at once
+
+    def test_spin_is_measured_from_the_tacho(self):
+        since, t = {}, {"battery": {"volts": 8.0}, "motors": {"B": {"tacho": 0}}}
+        self.assertEqual(c.spin(since, {}, t, 10.0), {})  # one reading: no speed yet
+        t["motors"]["B"]["tacho"] = 200
+        self.assertAlmostEqual(c.spin(since, {}, t, 10.25)["B"], 100.0)  # 800°/s, top speed at 8 V
+        t["motors"]["B"]["tacho"] = 210
+        self.assertAlmostEqual(c.spin(since, {"B": 100.0}, t, 10.27)["B"], 100.0)  # a burst: keeps the last
+        t["motors"]["B"]["tacho"] = 260
+        self.assertAlmostEqual(c.spin(since, {}, t, 10.5)["B"], 30.0)  # measured from the last kept reading
+        self.assertEqual(c.spin(since, {}, t, 12.0), {})  # too long since: not trusted
+
     def test_input_timeout_stops_an_active_motor_test_and_disarms(self):
         self.assertTrue(self.link.connect("127.0.0.1"))
         epoch = self.link.arm(self.link.status()["epoch"])["epoch"]

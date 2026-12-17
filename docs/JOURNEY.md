@@ -524,6 +524,16 @@ The hardest problems so far, grouped by where they came from.
 - **Still watching over WiFi:** the controls travel over Bluetooth, and the brick's status still goes to the laptop over WiFi, with the controller's state added. A late status line costs nothing, while a late command is what made driving lag, so the map and battery keep working without bringing the lag back.
 - **Not known yet:** whether the controller accepts a brick it isn't paired with.
 
+## Towards drifting: gearing, grip and free roll
+
+- **The goal:** a car that drifts around a table by itself. First it has to be fast enough and slide when asked.
+- **Gearing:** the drive was 20 teeth on the motor to 12 on the wheel axle (0.6 motor turns per wheel turn, about 55–60 cm/s). The next try is 36 to 12 (0.33): about 1.8 times the speed, but a bit over half the pushing force. A low battery costs speed too: an EV3 motor's top speed rises in step with the battery voltage, and the recorded full-power runs were at only 6–7.5 V.
+- **More spin isn't what breaks grip:** higher gearing gives the wheels *less* force, so they spin less easily. Speed helps a slide in a turn. Getting the wheels to slip from a slow start is easier with less grip at the back (bare plastic rims, or tape over the tyres) than with more power.
+- **The motors never let the car roll:** letting go of the throttle ramped the commanded speed down, and the brick's speed control held every step of that ramp, so the motors slowed the car like engine braking. Free roll lets the motors go slack, and the stick pulled the other way brakes in proportion, as a hobby car's speed control does.
+- **Measuring the real speed:** to pick up again from a roll without a jerk, the laptop must know how fast the wheels really turn. It measures that from how far each motor's tacho moved between status lines, instead of trusting the speed the brick reports, which comes from its speed control and may not follow a slack motor.
+- **Safe with an old brick:** the roll command is sent as `s:0:f`. An older brick program reads the first part, 0, and brakes. A new command letter would have been ignored, leaving the motor running at its last speed.
+- **Every stop still brakes:** Stop, the handbrake, a dropped link and the brick's watchdog brake a rolling motor. The obstacle brake drives a rolling car again, slowed down, as it closes in.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

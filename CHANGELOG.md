@@ -18,6 +18,13 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- **Free roll:** a new **Letting go: Free roll** switch on each drive and speed port, next to Smoothing (off by default).
+  - With the stick at the centre, the motors go slack and the car rolls on, instead of being slowed down to a stop.
+  - Pushing the stick the other way while it rolls brakes, and the further you push, the harder it brakes: fully back stops it from full speed in about 0.4 s.
+  - Braked to a stop, it stays stopped while the stick is held back. Centre the stick and push again to reverse, as on a hobby car's speed control.
+  - Throttle again while it rolls picks up from the speed the wheels really turn at, so there's no jerk.
+  - Stop, the handbrake, a dropped link and the brick's watchdog still brake at once. The obstacle brake slows a rolling car too, and stops it when the sensor can't see.
+  - Needs the new brick program uploaded. An older brick program reads free roll as a stop and brakes, so it can never keep driving by mistake. Not used while the controller drives the brick directly.
 - **R2 is a throttle too:** on a controller, R2 drives forward on top of the drive stick, as in driving games, and it still boosts the speed. For safety, after the motors switch on or anything stops them, R2 drives only once it has been let go. It's left out on the keyboard (Shift only boosts) and when your controls give the triggers jobs of their own.
 - **Controls follow a rebuilt robot:** when a new set of motors is plugged in and the controls have jobs on the wrong kind (the medium motor drives, a large one steers), the console moves them, once: steering to the medium motor, driving to the large ones. Before, it only moved jobs whose motor was missing. A choice made by hand afterwards stays.
 - **Drive from the brick:** on the Controller page, **Straight to the EV3** now switches the controller from the laptop to the brick with one button, so it drives with no WiFi lag. The console finds the controller's address in Windows, writes your controls to the brick (steering, followers, smoothing, stick calibration and the handbrake, as on the laptop) and starts the direct program; the page shows when the brick has the controller. **Options** switches motors on, **✕** off, and a dropped controller switches them off. **Back to the laptop** swaps back. The brick still sends its status over WiFi meanwhile, so the battery, map, sensors and camera picture keep working and the top bar says **Controller on the brick**; the console only watches, sends nothing, and refuses **Motors on**. The obstacle brake is off. Needs the new brick program uploaded; still untested with a real controller.

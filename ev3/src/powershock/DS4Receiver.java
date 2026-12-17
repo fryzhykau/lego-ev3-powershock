@@ -320,7 +320,11 @@ public final class DS4Receiver {
             }
             String[] v = item.substring(2).split(":");
             try {
-                if (v[0].equals("s") && v.length >= 2) {
+                if (v[0].equals("s") && v.length >= 3 && v[2].equals("f")) {
+                    // free roll: the motor goes slack. Sent as "s:0:f" so an older program brakes instead.
+                    movingAt = System.currentTimeMillis();
+                    drive.command(port, 'f', 0, 0);
+                } else if (v[0].equals("s") && v.length >= 2) {
                     int speed = Integer.parseInt(v[1]);
                     if (speed != 0) {
                         movingAt = System.currentTimeMillis();
