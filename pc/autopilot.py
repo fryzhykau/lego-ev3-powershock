@@ -606,6 +606,9 @@ class Autopilot:
         clear_at = turn_at + CLEAR_EXTRA
         near = see["hit"] and see["dist"] is not None
         dist = see["dist"] if near else float("inf")
+        felt = see.get("felt")
+        if felt is not None and felt < dist:  # it pushed against something here before that the sensors can't see
+            near, dist = True, felt
         t = now - self.since
 
         if not see["fresh"]:
@@ -620,10 +623,12 @@ class Autopilot:
         goal = see.get("goal")
         facing_goal = self.state == "cruise" and goal and abs(goal[0]) > math.radians(60)
         on_the_spot = see.get("tank") and (self.state == "turn" or facing_goal)  # no forward speed, by design
-        if self.state in ("cruise", "turn", "back") and not on_the_spot and abs(see.get("speed", 0.0)) < STALL_CMS:
-            if self.moving_at is None:
+        spinning = see.get("slipping") and self.state in ("cruise", "turn", "back") and t >= STALL_S
+        if spinning or (self.state in ("cruise", "turn", "back") and not on_the_spot
+                        and abs(see.get("speed", 0.0)) < STALL_CMS):
+            if self.moving_at is None and not spinning:
                 self.moving_at = now
-            elif now - self.moving_at >= STALL_S and t >= STALL_S:
+            elif spinning or (now - self.moving_at >= STALL_S and t >= STALL_S):
                 self.moving_at = None
                 if self.state == "back":
                     self.bumped = True  # the sensors can't see it, but it's there: no more backing up here

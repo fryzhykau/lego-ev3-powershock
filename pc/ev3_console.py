@@ -208,7 +208,8 @@ class Link:
                     "out": out, "motors": t.get("motors"), "sensors": t.get("sensors"), "quiet": t.get("quiet"),
                     "battery": t.get("battery"), "wifi": t.get("wifi"), "holding": self.holding,
                     "map": {"x": round(x, 1), "y": round(y, 1), "th": round(math.degrees(th), 1),
-                            "speed": round(self.world.speed, 1), "travel": round(self.world.travel, 1)},
+                            "speed": round(self.world.speed, 1), "travel": round(self.world.travel, 1),
+                            "slipping": self.world.slipping, "gear": round(self.world.gear_used, 3)},
                     "eye": eye and {k: eye.get(k) for k in ("dist", "hit", "kind")},
                     "brake": dict(self.brake.state),
                     "auto": {"state": self.auto_info.get("state"), "note": self.auto_info.get("note"),
@@ -688,6 +689,7 @@ class Link:
         left, right = self.world.clearance()
         behind = self.world.behind()
         x, y = self.world.position()
+        felt = self.world.ahead_felt()
         tank = (self.world.lay or {}).get("type") == "tank"
         # a car's heading comes from its steering angle, which is only right once the turning circle is measured
         trust = gyro or tank or self.cal.steer_ratio() is not None
@@ -695,7 +697,8 @@ class Link:
                 "fresh": bool(eye) and now - eye["at"] <= brake.STALE, "heading": th if trust else None,
                 "travel": self.world.travelled(), "speed": self.world.speed, "tank": tank,
                 "clear_left": left, "clear_right": right, "behind": behind,
-                "at": eye["at"] if eye else float("-inf"), "gyro": gyro, "x": x, "y": y}
+                "at": eye["at"] if eye else float("-inf"), "gyro": gyro, "x": x, "y": y,
+                "felt": felt, "slipping": self.world.slipping}
 
     def _drive_check(self, inp, m, see, now, test):
         """After the steering, before self-driving: a little forward and back, to check with the range
@@ -1732,7 +1735,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "Expected an object."}, 400)
         drive = active_link()
         if self.path in ("/api/arm", "/api/input", "/api/mapping", "/api/test", "/api/auto/test", "/api/disconnect", "/api/vision",
-                         "/api/map/reset", "/api/map/placement/forget", "/api/map/robot") or self.path.startswith("/api/calibration/"):
+                         "/api/map/reset", "/api/map/placement/forget", "/api/map/robot", "/api/map/learned/forget") or self.path.startswith("/api/calibration/"):
             if b.get("practice") is not drive.practice:
                 return self._json({"ok": False, "rearm": True, "error": "The driving profile changed. Try again."})
         epoch = b.get("epoch")
@@ -1856,6 +1859,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/map/reset":
             drive.world.reset()
             self._json({"ok": True})
+        elif self.path == "/api/map/learned/forget":
+            floor = b.get("floor")
+            if floor is not None and floor not in autopilot.FLOORS:
+                return self._json({"ok": False, "error": "unknown floor"})
+            drive.world.forget_learned(floor)
+            self._json({"ok": True, "learned": drive.world.learned()})
         elif self.path == "/api/map/placement/forget":
             drive.world.forget_placement()
             self._json({"ok": True})

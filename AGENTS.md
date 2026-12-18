@@ -49,7 +49,7 @@ The repository is public. Before every commit:
      - `out/` (build output).
      - `pc/mapping.json` (a user's own controls), `pc/calibration.json` (their car's measurements), `pc/vision.json` (their model choice).
      - `pc/camera.json` (the Pi's address and access key), `pc/models/` (downloaded models).
-     - `pc/drives/` (a user's own drive recordings).
+     - `pc/drives/` (a user's own drive recordings), `pc/learned.json` (what their robot learned about their floors).
      - `docs/DEVICE_LOG.md` (a user's own brick history).
      - `.private-terms`.
 4. **Examples and tests** use placeholders: `HomeNetwork`, `00:00:00:00:00:00`, `AA:BB:CC:DD:EE:FF`, `192.168.1.40`, `<brick address>`.

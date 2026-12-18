@@ -36,4 +36,7 @@ pc/vision.json
 
 # Your own drive recordings (saved by the console while Motors is on), to learn from
 pc/drives/
+
+# What your robot learned about your floors (saved by the console)
+pc/learned.json
 pc/calibration.json

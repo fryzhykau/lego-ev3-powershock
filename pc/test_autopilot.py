@@ -174,6 +174,23 @@ class PlanTest(unittest.TestCase):
             a.step(now, dict(see(tank=True, speed=0.0), goal=(math.radians(100), 200.0)), CONF, BRAKE)
         self.assertEqual(a.state, "cruise")
 
+    def test_a_felt_mark_ahead_counts_like_something_seen(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        a.step(0.1, dict(see(), felt=TURN_AT - 5), CONF, BRAKE)  # the sensor sees nothing; the map remembers
+        self.assertEqual(a.state, "turn")
+
+    def test_spinning_wheels_back_off_at_once(self):
+        """Wheels turning against a table leg it can't see: the wheels' speed looks fine, so the stall
+        check alone never fired; the map's slip check does."""
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        a.step(1.0, see(speed=10.0), CONF, BRAKE)
+        self.assertEqual(a.state, "cruise")
+        thr, _ = a.step(ap.STALL_S + 0.1, dict(see(speed=10.0), slipping=True), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        self.assertLess(thr, 0)
+
     def test_no_fresh_reading_waits(self):
         a = ap.Autopilot()
         a.step(0.0, see(), CONF, BRAKE)

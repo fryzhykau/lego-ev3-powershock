@@ -23,6 +23,7 @@ import os
 import threading
 import time
 
+import learn
 import mapping as controls
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +81,13 @@ CAREFUL = ("person", "cat", "dog", "bird")  # things the brake gives more room t
 CAREFUL_NEAR = 150.0  # cm
 CLEAR_REACH = 80.0  # cm: how far to each side clearance() looks
 BEHIND_REACH = 50.0  # cm: how far back behind() looks
+SLIP_CM = 8.0        # every this much by the wheels, the map checks the robot really moved:
+SLIP_DEG = 1.5       # ... the wheels' angles turning it 4° or more while the gyro saw less than this,
+SLIP_TURN_DEG = 4.0
+SLIP_SEEN_CM = 2.0   # ... or, going straight at something, the distance ahead changing less than this
+TAIL_CM = 10.0       # how far the robot sticks out behind the driven axle, for marking what it backs into
+FELT_KEEP = 100      # most felt marks kept
+FELT_REACH = 60.0    # cm: how far ahead of the nose ahead_felt() looks
 FIT_BIN = 5.0       # cm: one placement sample is kept per this much distance
 FIT_KEEP = 20       # most placement samples kept
 
@@ -207,7 +215,7 @@ class Odometry:
 
     def update(self, tachos, lay, robot, gyro=None):
         """tachos: {port: degrees}. Returns the distance moved (cm)."""
-        self.ds = 0.0
+        self.ds = self.dth = self.dth_wheels = 0.0
         if self.last is None:
             self.last = dict(tachos)
             if gyro is not None:
@@ -229,6 +237,7 @@ class Odometry:
                 port, s = lay["steer"]
                 wheels = math.radians(max(-80.0, min(80.0, tachos[port] * s * robot["steerRatio"])))
                 dth = -ds * math.tan(wheels) / (robot["base"] / 10)  # steering right turns clockwise
+        self.dth_wheels = dth  # what the wheels say it turned, whatever the gyro says
         if gyro is not None:
             if self.gyro0 is None:
                 self.gyro0, self.th0 = gyro, self.th
@@ -239,7 +248,7 @@ class Odometry:
             self.gyro_last = gyro
             new_th = self.th0 + math.radians((gyro - self.gyro0) * robot["gyroSign"])
             dth = new_th - self.th
-        self.ds = ds
+        self.ds, self.dth = ds, dth
         mid = self.th + dth / 2
         self.x += ds * math.cos(mid)
         self.y += ds * math.sin(mid)
@@ -301,6 +310,11 @@ class WorldMap:
         self.config = config
         self.robot = self._load()
         self.fit = {}  # placement samples by distance: {bin: (infrared cm, row)}, kept when the map is cleared
+        # what each floor taught it about the wheels (pc/learn.py), kept when the map is cleared;
+        # Practice's pretend infrared is exact, so there it can learn from that too
+        self.learner = (learn.WheelLearner(os.path.join(os.path.dirname(config), "learned.json"))
+                        if config else learn.WheelLearner(None, kinds=("us", "ir")))
+        self.floor, self.gear_used = "unknown", self.robot["gear"]
         self.reset()
 
     def _load(self):
@@ -339,6 +353,11 @@ class WorldMap:
             self.objects = []  # what the camera recognised: {"label", "x", "y", "n", "seen", "miss"}
             self.view = None  # the camera's latest free floor (surround)
             self.travel = 0.0  # cm the wheels have driven, either way, since the map started
+            self.slip = None  # the stretch being checked for spinning wheels (SLIP_CM)
+            self.slipping = False  # the last stretch's wheels turned but the robot didn't
+            self.prev_readings = {}  # the range readings before the latest move, where a stretch starts from
+            self.slip_dir = 0  # which way the last checked stretch went (0: it had stopped)
+            self.felt = []  # where it pushed against something it couldn't see: (x, y, 1 ahead / -1 behind)
 
     def relink(self):
         with self.lock:
@@ -355,9 +374,16 @@ class WorldMap:
         lay = layout(mapping)
         motors = telemetry.get("motors") or {}
         sensors = telemetry.get("sensors") or {}
+        floor = ((mapping or {}).get("auto") or {}).get("floor") or "unknown"
         with self.lock:
             r = self.robot
+            cpd = self.learner.cm_per_deg(floor)
+            if cpd:  # this floor has taught it how far the wheels really carry it
+                r = dict(r, gear=learn.gear_for(cpd, r["wheel"]))
+            self.floor, self.gear_used = floor, r["gear"]
             gyro = next((s["value"] for s in sensors.values() if s["kind"] == "gy"), None)
+            o = self.odo
+            x0, y0 = o.x, o.y
             self.odo.update({p: m["tacho"] for p, m in motors.items()}, lay, r, gyro)
             self.travel += abs(self.odo.ds)
             self.lay, self.sensors, self.updates = lay, sensors, self.updates + 1
@@ -373,11 +399,10 @@ class WorldMap:
                     self.eye = {"dist": None, "hit": False, "kind": quiet[0], "at": float("-inf"),
                                 "speed": round(self.speed, 1)}
                 # else: the last reading stays and ages, so the brake soon stops trusting it
-            o = self.odo
             if math.hypot(o.x - self.trail[-1][0], o.y - self.trail[-1][1]) >= 1.0:
                 self.trail.append([round(o.x, 1), round(o.y, 1)])
                 del self.trail[:-TRAIL_MAX]
-            seen = []
+            seen, readings = [], {}
             for s in sensors.values():
                 if s["kind"] in ("ir", "us"):
                     if s["kind"] == "ir":
@@ -391,6 +416,7 @@ class WorldMap:
                     face = o.th + math.radians(r["eyeAngle"])
                     self.grid.ray(ex, ey, face, dist, hit)
                     seen.append((not hit, dist, s["kind"], ahead))
+                    readings[s["kind"]] = dist if hit else None
                 elif s["kind"] == "col" and s["value"] >= 0:
                     ahead = r["floorAhead"] / 10
                     self.grid.paint(o.x + ahead * math.cos(o.th), o.y + ahead * math.sin(o.th), s["value"])
@@ -402,6 +428,88 @@ class WorldMap:
                 miss, dist, kind = min((m, d - (front - a), k) for m, d, k, a in seen)
                 self.eye = {"dist": round(max(0.0, dist), 1), "hit": not miss, "kind": kind, "at": now,
                             "speed": round(self.speed, 1), "ahead": round(front * 10, 1)}
+            self._check_slip(r, readings, gyro is not None, x0, y0)
+            self.prev_readings = readings
+            if lay and abs(r["eyeAngle"]) < 10:
+                self.learner.step(floor, readings, o.ds / cm_per_deg(r), math.degrees(o.dth), self.slipping,
+                                  cm_per_deg(r))
+
+    def _check_slip(self, r, readings, has_gyro, x0, y0):
+        """Every SLIP_CM by the wheels: did the robot really move? With a gyro, the wheels' angles turning
+        it while the gyro sees nothing means it didn't; going straight at something, so does a distance
+        ahead that stays put. Then it's pushing against something it can't see (a thin table leg), or
+        spinning its wheels: the map takes back the distance it counted and marks something there
+        (a felt mark), ahead or behind, so self-driving keeps away from it. Lock held."""
+        o = self.odo
+        way = 1 if o.ds > 0 else -1 if o.ds < 0 else 0
+        if not way:
+            self.slip, self.slip_dir = None, 0  # standing still: the next stretch starts afresh
+            return
+        w = self.slip
+        if w is None or way != w["dir"]:
+            # from where it was before this move: at speed one move can be the whole stretch
+            w = self.slip = {"travel": self.travel - abs(o.ds), "x": x0, "y": y0, "wheels": 0.0, "turned": 0.0,
+                             "eye": dict(self.prev_readings), "dir": way,
+                             # just set off, or changed direction: the ultrasonic lags half a second behind,
+                             # so on this first stretch only the gyro can tell
+                             "settled": self.slip_dir == way}
+        w["wheels"] += o.dth_wheels
+        w["turned"] += o.dth
+        if self.travel - w["travel"] < SLIP_CM:
+            return
+        self.slip, self.slip_dir = None, w["dir"]
+        wheels, turned = abs(math.degrees(w["wheels"])), abs(math.degrees(w["turned"]))
+        slip = has_gyro and wheels >= SLIP_TURN_DEG and turned < SLIP_DEG
+        if not slip and w["settled"] and wheels < SLIP_DEG * 2 and turned < SLIP_DEG * 2:  # straight: the distance must change
+            slip = any(w["eye"].get(k) is not None and readings.get(k) is not None
+                       and abs(readings[k] - w["eye"][k]) < SLIP_SEEN_CM for k in ("us", "ir"))
+        self.slipping = slip
+        if slip and w["dir"]:
+            o.x, o.y = w["x"], w["y"]  # it didn't really go anywhere
+            self._feel(r, w["dir"])
+
+    def _feel(self, r, way):
+        """A felt mark: something across the robot's nose (way 1) or tail (-1). Lock held."""
+        o, g = self.odo, self.grid
+        at = max(r["eyeAhead"], r["usAhead"]) / 10 + 2 if way > 0 else -TAIL_CM
+        half = r["track"] / 20 + 2
+        c, s = math.cos(o.th), math.sin(o.th)
+        cx, cy = o.x + at * c, o.y + at * s
+        w = -half
+        while w <= half:
+            ij = g.index(cx - w * s, cy + w * c)
+            if ij is not None:
+                g._add(ij, LO_HIT * 2)
+            w += g.cell / 2
+        self.felt.append((round(cx, 1), round(cy, 1), way))
+        del self.felt[:-FELT_KEEP]
+
+    def ahead_felt(self, reach=FELT_REACH):
+        """How far ahead of the nose the nearest felt mark is (cm), within the robot's width, or None:
+        the sensors can't see what it felt, so self-driving goes by this as well."""
+        with self.lock:
+            o, r = self.odo, self.robot
+            front = max(r["eyeAhead"], r["usAhead"]) / 10
+            half = r["track"] / 20 + 2
+            c, s = math.cos(o.th), math.sin(o.th)
+            best = None
+            for fx, fy, _ in self.felt:
+                dx, dy = fx - o.x, fy - o.y
+                along, across = dx * c + dy * s - front, -dx * s + dy * c
+                # still pushing, the map counts on up to SLIP_CM past the mark before taking it back:
+                # a mark that far "inside" the nose is at the nose
+                if -SLIP_CM <= along <= reach and abs(across) <= half and (best is None or along < best):
+                    best = max(0.0, along)
+            return best
+
+    def learned(self):
+        with self.lock:
+            return dict(self.learner.snapshot(), floor=self.floor, gear=round(self.gear_used, 3),
+                        using=self.learner.cm_per_deg(self.floor) is not None)
+
+    def forget_learned(self, floor=None):
+        with self.lock:
+            self.learner.forget(floor)
 
     def travelled(self):
         """cm the wheels have driven, either way, since the map started (for the turning circle)."""
@@ -651,6 +759,10 @@ class WorldMap:
                 "floor": [[i - self.grid.half, j - self.grid.half, c] for (i, j), c in self.grid.floor.items()],
                 "cell": self.grid.cell,
                 "robot": dict(self.robot),
+                "learned": dict(self.learner.snapshot(), floor=self.floor, gear=round(self.gear_used, 3),
+                                using=self.learner.cm_per_deg(self.floor) is not None),
+                "slipping": self.slipping,
+                "felt": [[x, y] for x, y, _ in self.felt],
                 "layout": self.lay["type"] if self.lay else None,
                 "sensors": self.sensors if live else {},
                 "eye": {k: v for k, v in self.eye.items() if k != "at"} if self.eye and live else None,

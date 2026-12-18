@@ -1299,6 +1299,7 @@
                 <label class="msf"><span class="msl"><b>Wheel spacing</b><small>left to right, middle of each tyre</small></span><span class="msu"><input type="number" data-k="track" min="40" max="400" title="Left to right wheel, for tank steering"><i>mm</i></span></label>
                 <label class="msf"><span class="msl"><b>Axle spacing</b><small>front axle to rear axle</small></span><span class="msu"><input type="number" data-k="base" min="40" max="400" title="Front to rear axle, for car steering"><i>mm</i></span></label>
                 <label class="msf"><span class="msl"><b>Motor turns per wheel turn</b><small>1 if the motor turns the wheel directly</small></span><span class="msu"><input type="number" data-k="gear" min="0.1" max="10" step="0.01" title="With gears or a differential in between: roll the robot until a wheel turns once and count the motor's turns"><i>×</i></span></label>
+                <p class="help" id="gearLearned" aria-live="polite"></p>
                 <label class="msf"><span class="msl"><b>Steering ratio</b><small>wheel degrees per steering motor degree</small></span><span class="msu"><input type="number" data-k="steerRatio" min="0.05" max="3" step="0.05"><i>×</i></span></label>
                 <label class="msf"><span class="msl"><b>Weight</b><small>with batteries; 0 if not weighed</small></span><span class="msu"><input type="number" data-k="weight" min="0" max="20000" step="10" title="The whole robot with batteries in, on a kitchen scale"><i>g</i></span></label>
               </fieldset>
@@ -4349,7 +4350,24 @@ async function pollMap() {
   drawHud(m);
   if (!S.mapFilled) { fillMapSize(m.robot); S.mapFilled = true; }
   drawMapSide(m);
+  drawLearned(m.learned);
 }
+const FLOOR_NAMES = { unknown: "the floor not said", hardwood: "hardwood", tiles: "tiles", carpet: "carpet", rug: "a rug", other: "something else" };
+// What driving straight at something has taught it about the wheels, per floor (pc/learn.py)
+function drawLearned(L) {
+  if (!L) return;
+  const fl = L.floors[L.floor], name = FLOOR_NAMES[L.floor] || L.floor;
+  const gear = (g) => Number(g).toFixed(2);
+  let text = !fl ? `Nothing learned on ${name} yet: it learns while driving straight at something the ultrasonic sensor sees.`
+    : L.using ? `On ${name} it uses ${gear(L.gear)}, learned from ${fl.runs} straight stretches (${(fl.cm / 100).toFixed(1)} m), instead of the setting.`
+    : `On ${name}: ${fl.runs} of ${L.need.runs} straight stretches, ${Math.round(fl.cm)} of ${L.need.cm} cm, before it uses what it learned.`;
+  const html = esc(text) + (Object.keys(L.floors).length ? ' <button class="link" id="gearForget">Forget what it learned</button>' : "");
+  setHTML($("gearLearned"), html);
+}
+$("gearLearned").addEventListener("click", (e) => {
+  if (!e.target.closest("#gearForget")) return;
+  busy(e.target, async () => { await profileApi("/api/map/learned/forget", {}); pollMap(); });
+});
 $("mapView").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-view]"); if (!b) return;
   $("mapView").querySelectorAll("button").forEach((x) => x.setAttribute("aria-selected", x === b ? "true" : "false"));
