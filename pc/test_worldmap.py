@@ -246,7 +246,7 @@ class PracticeRoomTest(unittest.TestCase):
         if err:
             self.skipTest(err)
         self.addCleanup(fake.stop)
-        link = c.Link()
+        link = c.Link(practice=True)  # the default robot sizes, not this laptop's own car (pc/worldmap.json)
         self.addCleanup(link.disconnect)
         link.set_mapping(mapping.validate(mapping.CAR))
         self.assertTrue(link.connect("127.0.0.1"))
