@@ -41,7 +41,8 @@ ROBOT = {
     "track": 120.0,      # distance between the left and right wheels, mm (tank turning)
     "base": 140.0,       # distance between front and rear axles, mm (car turning)
     "steerRatio": 1.0,   # degrees the front wheels turn per degree of the steering motor
-    "eyeAhead": 60.0,    # infrared / ultrasonic sensor: mm ahead of the driven axle
+    "eyeAhead": 60.0,    # infrared sensor (or the only range sensor): mm ahead of the driven axle
+    "usAhead": 60.0,     # ultrasonic sensor, when it sits somewhere else: mm ahead of the driven axle
     "eyeAngle": 0.0,     # ... and which way it faces: 0 = ahead, 90 = left, -90 = right
     "floorAhead": 40.0,  # colour sensor: mm ahead of the driven axle
     "gyroSign": 1,       # 1 if the gyro counts anticlockwise turns as positive, -1 if not
@@ -52,8 +53,8 @@ ROBOT = {
     "weight": 0.0,       # the whole robot with batteries, grams; 0 = not weighed yet
 }
 LIMITS = {"wheel": (20, 200), "gear": (0.1, 10), "track": (40, 400), "base": (40, 400), "steerRatio": (0.05, 3.0),
-          "eyeAhead": (-300, 300), "eyeAngle": (-180, 180), "floorAhead": (-300, 300),
-          "camAhead": (-300, 300), "camHeight": (30, 600), "camTilt": (-10, 60), "camFov": (30, 160),
+          "eyeAhead": (-600, 600), "usAhead": (-600, 600), "eyeAngle": (-180, 180), "floorAhead": (-600, 600),
+          "camAhead": (-600, 600), "camHeight": (30, 600), "camTilt": (-10, 60), "camFov": (30, 160),
           "weight": (0, 20000)}
 
 FED_FRESH = 1.5   # s: status lines older than this are no longer "now"
@@ -125,6 +126,9 @@ def fit_camera(samples, vfov, height=None):
 def robot_settings(d):
     """Checked robot settings: unknown keys dropped, numbers kept in range."""
     out = dict(ROBOT)
+    d = d if isinstance(d, dict) else {}
+    if "usAhead" not in d and "eyeAhead" in d:
+        d = dict(d, usAhead=d["eyeAhead"])  # saved before the ultrasonic had its own place: it sat with the infrared
     for k, (lo, hi) in LIMITS.items():
         try:
             out[k] = max(lo, min(hi, float(d.get(k, out[k]))))
@@ -382,20 +386,22 @@ class WorldMap:
                     else:
                         hit = 0 < s["value"] <= US_RANGE
                         dist = s["value"] if hit else US_RANGE
-                    ahead = r["eyeAhead"] / 10
+                    ahead = (r["eyeAhead"] if s["kind"] == "ir" else r["usAhead"]) / 10
                     ex, ey = o.x + ahead * math.cos(o.th), o.y + ahead * math.sin(o.th)
                     face = o.th + math.radians(r["eyeAngle"])
                     self.grid.ray(ex, ey, face, dist, hit)
-                    seen.append((not hit, dist, s["kind"]))
+                    seen.append((not hit, dist, s["kind"], ahead))
                 elif s["kind"] == "col" and s["value"] >= 0:
                     ahead = r["floorAhead"] / 10
                     self.grid.paint(o.x + ahead * math.cos(o.th), o.y + ahead * math.sin(o.th), s["value"])
             if seen:
                 # infrared and ultrasonic both plugged in: the brake goes by whichever sees the nearer thing,
-                # since each misses what the other sees (dark surfaces, soft or slanted ones)
-                miss, dist, kind = min(seen)
-                self.eye = {"dist": round(dist, 1), "hit": not miss, "kind": kind, "at": now,
-                            "speed": round(self.speed, 1)}
+                # since each misses what the other sees (dark surfaces, soft or slanted ones). They may sit
+                # apart, so each distance counts from the front-most of them: one further back sees further.
+                front = max(a for *_, a in seen)
+                miss, dist, kind = min((m, d - (front - a), k) for m, d, k, a in seen)
+                self.eye = {"dist": round(max(0.0, dist), 1), "hit": not miss, "kind": kind, "at": now,
+                            "speed": round(self.speed, 1), "ahead": round(front * 10, 1)}
 
     def travelled(self):
         """cm the wheels have driven, either way, since the map started (for the turning circle)."""
@@ -479,7 +485,7 @@ class WorldMap:
                     continue  # at or above the horizon: it isn't standing on the floor
                 ir_ok = eye and eye["hit"] and eye["kind"] == "ir" and now - eye["at"] < 0.5
                 if ir_ok and abs(math.degrees(bearing) - r["eyeAngle"]) < IR_CONE:
-                    dist = eye["dist"] + (r["eyeAhead"] - r["camAhead"]) / 10
+                    dist = eye["dist"] + (eye.get("ahead", r["eyeAhead"]) - r["camAhead"]) / 10
                 if not 5 <= dist <= SEE_FAR:
                     continue
                 a = o.th + bearing
@@ -563,7 +569,8 @@ class WorldMap:
         line = [cols[i] for i in range(n) if abs(math.degrees((0.5 - (i + 0.5) / n) * fov) - r["eyeAngle"]) <= 6]
         if not line or any(e is None for e in line) or max(line) - min(line) > 0.06:
             return
-        self.fit[int(eye["dist"] // FIT_BIN)] = (eye["dist"], sorted(line)[len(line) // 2])
+        d = eye["dist"] + (eye.get("ahead", r["eyeAhead"]) - r["eyeAhead"]) / 10  # from the infrared's own place
+        self.fit[int(d // FIT_BIN)] = (d, sorted(line)[len(line) // 2])
         while len(self.fit) > FIT_KEEP:
             self.fit.pop(next(iter(self.fit)))
 

@@ -152,6 +152,31 @@ class WorldMapTest(unittest.TestCase):
         self.assertTrue(any(i == round(41 / 4) and j == 0 for i, j, _ in snap["cells"]), snap["cells"])
         self.assertEqual(snap["eye"]["hit"], True)
 
+    def test_range_sensors_in_different_places_count_from_the_front_one(self):
+        """On the real car the ultrasonic sits 8.9 cm behind the infrared: its distance is 8.9 cm
+        longer than the nose's, and the brake must see the nose's."""
+        self.m.set_robot(dict(w.ROBOT, eyeAhead=376, usAhead=287))
+        line = "T 8.0 0.1 0.0 A=0:0 B=0:0 C=0:0 D=0:0 1=0:0 2=0:0 3=0:0 4=0:0 mB=0:0:0:L mC=0:0:0:R "
+        self.m.feed(ev3_brick.parse_telemetry(line + "s4=us:50"), mapping.TANK)  # only the ultrasonic plugged in
+        eye = self.m.eye_now()[0]
+        self.assertEqual((eye["kind"], eye["hit"], eye["ahead"]), ("us", True, 287.0))
+        self.assertAlmostEqual(eye["dist"], 50, places=1)  # alone, it's the front one
+        self.m.feed(ev3_brick.parse_telemetry(line + "s3=ir:100 s4=us:50"), mapping.TANK)  # both: the infrared sees nothing
+        eye = self.m.eye_now()[0]
+        self.assertEqual((eye["kind"], eye["ahead"]), ("us", 376.0))
+        self.assertAlmostEqual(eye["dist"], 50 - 8.9, places=1)  # from the nose
+        cells = self.m.snapshot()["cells"]
+        self.assertTrue(any(i == round((28.7 + 50) / 4) and j == 0 for i, j, _ in cells), cells)  # placed from its own spot
+        self.m.feed(ev3_brick.parse_telemetry(line + "s3=ir:40 s4=us:50"), mapping.TANK)  # infrared: 28 cm from the nose
+        eye = self.m.eye_now()[0]
+        self.assertEqual(eye["kind"], "ir")
+        self.assertAlmostEqual(eye["dist"], 28.0, places=1)
+
+    def test_an_ultrasonic_saved_without_its_own_place_sits_with_the_infrared(self):
+        self.assertEqual(w.robot_settings({"eyeAhead": 140})["usAhead"], 140)
+        self.assertEqual(w.robot_settings({"eyeAhead": 140, "usAhead": 51})["usAhead"], 51)
+        self.assertEqual(w.robot_settings({"eyeAhead": 900})["eyeAhead"], 600)  # a long car: up to 60 cm
+
     def test_what_it_saw_ahead_is_behind_it_once_it_turns_round(self):
         for _ in range(3):
             self.m.feed(self.tel(0, 0, ir=50), mapping.TANK)  # something about 41 cm ahead of the axle

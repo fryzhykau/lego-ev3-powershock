@@ -179,7 +179,7 @@ class Brake:
                 blind = True  # the camera was all it had, and it stopped
             elif age <= STALE and cam.get("good") and cam.get("dist") is not None:
                 # measured from where the range sensor is, like its own readings
-                shift = (robot.get("camAhead", 0) - robot.get("eyeAhead", 0)) / 10 if ir is not None else 0.0
+                shift = (robot.get("camAhead", 0) - ir.get("ahead", robot.get("eyeAhead", 0))) / 10 if ir is not None else 0.0
                 near.append((cam["dist"] + shift - towards * (age + LAG), "camera"))
         dist = None
         if blind:
