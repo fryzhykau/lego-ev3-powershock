@@ -149,6 +149,17 @@ class FeltTest(unittest.TestCase):
         self.assertIsNotNone(self.m.ahead_felt())  # right in front of its nose now
         self.assertTrue(self.m.snapshot()["cells"])
 
+    def test_standing_still_clears_the_verdict(self):
+        """On the real car the flag stayed on through 36 s of standing boxed in: driving on again,
+        self-driving would have taken it for spinning wheels and backed off at once."""
+        self.m.feed(tel(0, 0, d=80, gy=0), self.car)
+        for i in range(1, 8):
+            self.m.feed(tel(i * 40, i * 40, d=80, gy=0), self.car)
+        self.assertTrue(self.m.slipping)
+        self.m.feed(tel(7 * 40, 7 * 40, d=80, gy=0), self.car)  # the wheels stopped
+        self.assertFalse(self.m.slipping)
+        self.assertEqual(len(self.m.felt), 1)  # the mark stays
+
     def test_going_straight_at_something_that_doesnt_get_closer(self):
         self.m.feed(tel(0, 0, us=60), self.car)
         for i in range(1, 12):

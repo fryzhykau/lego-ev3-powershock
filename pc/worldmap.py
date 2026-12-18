@@ -443,7 +443,9 @@ class WorldMap:
         o = self.odo
         way = 1 if o.ds > 0 else -1 if o.ds < 0 else 0
         if not way:
-            self.slip, self.slip_dir = None, 0  # standing still: the next stretch starts afresh
+            # standing still: the next stretch starts afresh, and an old verdict mustn't outlast it
+            # (self-driving would take it for spinning wheels again once it drives on)
+            self.slip, self.slip_dir, self.slipping = None, 0, False
             return
         w = self.slip
         if w is None or way != w["dir"]:
