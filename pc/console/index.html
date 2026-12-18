@@ -710,7 +710,9 @@
   #gpDetails { margin-top: 10px; font-size: 13px; } #gpDetails summary { cursor: pointer; color: var(--muted); } #gpDetails .kv { margin-top: 6px; }
   /* status bar: the controller's own battery */
   .pad-ico { width: 18px; height: 18px; flex: none; color: var(--muted); }
-  #sbDirect.go { color: var(--go); }
+  #sbDirect.go, #sbDirect.go .sbico { color: var(--go); }
+  #sbAuto, #sbAuto .sbico { color: var(--go); } #sbAuto { font-weight: 600; } #sbAuto.warn, #sbAuto.warn .sbico { color: var(--warn); }
+  @media (max-width: 960px) { #sbAutoText { display: none; } }
   #autoNow.autogo { color: var(--go); font-weight: 600; }
   #sbPadItem.go .pad-ico { color: var(--go); } #sbPadItem.warn .pad-ico { color: var(--warn); }
   #sbPadBatt { width: 18px; height: 9px; } #sbPadBatt::after { top: 1.5px; height: 3px; }
@@ -1020,6 +1022,8 @@
   .caljob { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--soft); font-size: 13px; }
   .caljob.bad { background: var(--stop-tint); } .caljob.ok { background: var(--go-soft); }
   @media (max-width: 640px) { .calrow { grid-template-columns: 1fr; } .calacts { justify-content: flex-start; } }
+  .autotest { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; }
+  .autotest .muted { flex: 1 1 260px; }
   .brakeset { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 24px; align-items: center; }
   .brakeset .help { grid-column: 1 / -1; margin: 0; }
   .mapsize summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
@@ -1210,6 +1214,7 @@
   <button class="si" id="sbPadItem" popovertarget="srcMenu" aria-haspopup="true" aria-expanded="false" title="Drive with the controller or the keyboard"><svg class="pad-ico gp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 3.9 3.1l.9 4.3a2.3 2.3 0 0 1-4 1.9L15.6 15H8.4l-2.2 2.3a2.3 2.3 0 0 1-4-1.9l.9-4.3A4 4 0 0 1 7 8z"/><path d="M7.5 10.5v3M6 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="12.8" r=".6" fill="currentColor"/></svg><svg class="pad-ico kb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg><span class="dot hidden" id="sbPadDot"></span><span id="sbPad">No controller</span><span class="batt hidden" id="sbPadBatt"><i></i></span><b id="sbPadPct" class="hidden"></b><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg></button>
   <button class="si" id="sbDirect" aria-pressed="false" title="Drive from the brick: the controller connects straight to the EV3, with no WiFi lag" aria-label="Drive from the brick: the controller connects straight to the EV3, with no WiFi lag"><svg class="sbico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="13" y="3" width="9" height="18" rx="2.5"/><rect x="15.5" y="6" width="4" height="3.5" rx=".6"/><path d="M2 12h8M7 8.5l3.5 3.5L7 15.5"/></svg></button>
   <span class="sep"></span>
+  <button class="si hidden" data-go="driving" id="sbAuto" title="Self-driving" aria-label="Self-driving"><svg class="sbico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 14.2V21M9.9 11.3 3.4 9.6M14.1 11.3l6.5-1.7"/></svg><span id="sbAutoText"></span></button>
   <button class="si hidden" data-go="driving" id="sbBrakeItem" title="Obstacle brake"><span class="dot" id="sbBrakeDot"></span><span id="sbBrake"></span></button>
   <label class="si sbarm" id="sbArmItem" title="Motors: slide right to switch them on at that speed limit, all the way left for off. Space or Esc stops everything."><svg class="armico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><input id="armRange" type="range" min="0" max="100" step="5" value="0" aria-label="Motors: 0 is off, otherwise on at this speed limit" aria-valuetext="Off"><b id="sbArm">Off</b><span class="opt" id="sbRate"></span></label>
   <div class="grow"></div>
@@ -1421,6 +1426,10 @@
       <div class="card" style="margin-top:16px" id="autoCard">
         <div class="card-head"><h2>Self-driving</h2><span class="muted" id="autoNow" aria-live="polite"></span></div>
         <div class="brakeset" id="autoSet"></div>
+        <div class="autotest">
+          <button class="btn" id="autoTestBtn">Test drive for 10 s</button>
+          <span class="muted" id="autoLast" aria-live="polite">A car finds its steering's end stops and centres it first. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.</span>
+        </div>
       </div>
       <div class="card" style="margin-top:16px" id="calCard">
         <div class="card-head"><h2>Car calibration</h2><span class="muted">What the car can really do. Repeat any time, for example after rebuilding the steering.</span></div>
@@ -2398,7 +2407,7 @@ function drawControls(force) {
     $("autoSet").innerHTML = `
       <label class="field"><span>Drives by</span>${sel("auto.mode", au.mode, [["off", "Off"], ["sensors", "Range sensor only"]])}</label>
       <label class="field"><span>Speed</span>${range("auto.speed", au.speed, 15, 80, 5, "%")}</label>
-      <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. It goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
+      <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. A car first finds its steering's end stops and centres it, once each time Motors comes on. Then it goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
   }
   // live output on each card
   const sent = (S.link && S.link.connected && S.link.sending) || {};
@@ -3420,13 +3429,35 @@ function drawAuto() {
   const a = (S.link && S.link.connected && S.link.auto) || { state: "off" }, m = currentMapping();
   const on = m && m.auto && m.auto.mode !== "off";
   const key = S.src === "pad" ? "L1" : "G";
-  const now = !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
+  const now = a.test != null ? a.note || "Test drive" : !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
     : a.note || "";
   if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
-  const driving = ["cruise", "turn", "back", "boxed", "blind"].includes(a.state);
+  const driving = ["centring", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
   $("autoNow").classList.toggle("autogo", driving);
-  if (driving) setHTML($("camHud"), `<b>●</b> Self-driving · ${esc(a.note || "")} · let go of ${key} to stop`);
+  const testing = a.test != null;
+  if (driving) setHTML($("camHud"), `<b>●</b> ${testing ? "Test drive" : "Self-driving"} · ${esc(a.note || "")} · ${testing ? "Stop or push a stick to end it" : `let go of ${key} to stop`}`);
+  // the top bar: lit for as long as self-driving has the car, whichever page is open
+  const active = driving || a.state === "unable" || a.state === "you" || testing;
+  const sb = $("sbAuto"), short = testing ? `Test ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring"
+    : a.state === "you" ? "You drive" : "Self-driving";
+  sb.classList.toggle("hidden", !active);
+  sb.classList.toggle("warn", ["boxed", "blind", "unable"].includes(a.state));
+  if ($("sbAutoText").textContent !== short) $("sbAutoText").textContent = short;
+  const tip = `${testing ? "Test drive" : "Self-driving"}: ${a.note || "on"}`;
+  if (sb.title !== tip) { sb.title = tip; sb.setAttribute("aria-label", tip); }
+  const btn = $("autoTestBtn"), label = testing ? `Stop test (${Math.ceil(a.test)} s)` : "Test drive for 10 s";
+  if (btn.textContent !== label) btn.textContent = label;
+  btn.disabled = !testing && !(S.link && S.link.connected && S.armed);
+  btn.title = testing || S.armed ? "" : "Turn motors on first";
+  const last = a.last || "A car finds its steering's end stops and centres it first. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.";
+  if ($("autoLast").textContent !== last) $("autoLast").textContent = last;
 }
+$("autoTestBtn").addEventListener("click", () => busy($("autoTestBtn"), async () => {
+  const a = (S.link && S.link.auto) || {};
+  const r = await motorApi("/api/auto/test", { action: a.test != null ? "end" : "start" });
+  if (!r.ok) $("autoLast").textContent = r.error || "The test didn't start.";
+  await pollLink();
+}));
 // why: what switched the motors off, in a few words ("✕ pressed on the controller"). quiet: the
 // user did it right there (Stop, the slider), so the note under the slider would only repeat it.
 function stopAll(why, quiet) {

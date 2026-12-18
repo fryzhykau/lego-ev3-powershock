@@ -140,6 +140,10 @@ class Link:
         self.cal_port = None   # the steering port while its end stops are found: the controls leave it alone
         self.auto = autopilot.Autopilot()  # self-driving, while its button is held
         self.auto_info = {"state": "off", "note": "", "held": False}
+        self.auto_test = None  # the page's Test drive while it runs: {"epoch", "until", "travel0", "turns", ...}
+        self.auto_last = ""    # how the last Test drive went
+        self.steer_found = None  # the Motors-on (epoch) in which the steering's end stops were last found
+        self.steer_tried = None  # ... and in which that was last tried
         self.need_centre = True  # the steering's centre may be wherever it pointed when the program started
         self.down_since = None   # when the link last dropped, to tell a WiFi glitch from a restarted program
         threading.Thread(target=self._run, daemon=True).start()
@@ -182,6 +186,8 @@ class Link:
         self.mapper.step(None, 0, stop=True)
         self.out = dict.fromkeys(mapping.PORTS)
         self.cal.abort.set()
+        if self.auto_test:
+            self._end_test("Test stopped: the motors went off.")
         if self.turn_job:
             self.turn_job = None
             self.cal.set_job(what="turn", state="stopped", note="Stopped.")
@@ -294,20 +300,26 @@ class Link:
 
     def calibrate_steer(self, epoch, auto=False):
         """Feels for the steering's end stops, sets centre, and fits the steering range inside them.
-        auto: Motors on came on with the centre unknown (the brick program started since it was set)."""
+        auto: Motors on came on with the centre unknown (the brick program started since it was set),
+        or self-driving is about to start."""
         with self.lock:
-            if not self.armed or epoch != self.epoch:
-                return {"ok": False, "error": "Turn motors on first."}
-            if self.cal_port or self.turn_job:
-                return {"ok": False, "error": "A calibration is already running."}
-            ports = self.mapper.mapping["ports"]
-            port = next((p for p in mapping.PORTS if ports[p]["mode"] == "position"), None)
-            if port is None:
-                return {"ok": False, "error": "No steering: set a port to Steering (angle) on the Driving page first."}
-            self.cal_port = port
-            self.cal.abort.clear()
-            self.cal.set_job(what="steer", state="running", auto=auto,
-                             note="Centring the steering: the car drives once it's done…" if auto else "Starting…")
+            return self._calibrate_steer(epoch, auto)
+
+    def _calibrate_steer(self, epoch, auto):
+        """Lock held."""
+        if not self.armed or epoch != self.epoch:
+            return {"ok": False, "error": "Turn motors on first."}
+        if self.cal_port or self.turn_job:
+            return {"ok": False, "error": "A calibration is already running."}
+        ports = self.mapper.mapping["ports"]
+        port = next((p for p in mapping.PORTS if ports[p]["mode"] == "position"), None)
+        if port is None:
+            return {"ok": False, "error": "No steering: set a port to Steering (angle) on the Driving page first."}
+        self.cal_port = port
+        self.steer_tried = epoch
+        self.cal.abort.clear()
+        self.cal.set_job(what="steer", state="running", auto=auto,
+                         note="Centring the steering: the car drives once it's done…" if auto else "Starting…")
 
         def work():
             try:
@@ -318,6 +330,7 @@ class Link:
                         raise RuntimeError("Stopped.")
                     m2 = copy.deepcopy(self.mapper.mapping)
                     self.need_centre = False
+                    self.steer_found = epoch
                 if m2["ports"][port]["mode"] == "position":
                     m2["ports"][port]["range"] = r["range"]
                     m2["name"] = "custom"
@@ -334,6 +347,25 @@ class Link:
                     self.cal_port = None
         threading.Thread(target=work, name="calibrate-steer", daemon=True).start()
         return {"ok": True}
+
+    def _steer_first(self, lay, now):
+        """Self-driving starts by finding the steering's end stops and centring it, once each time
+        Motors comes on, so it knows where straight is and how far it can turn. Lock held. Returns
+        None when the car may drive, else (state, note) to show while it can't."""
+        if self.cal_port:  # whoever started it, the car doesn't drive while the steering searches
+            return "centring", "Finding the steering's end stops and centring it first."
+        if not lay or lay["type"] != "car" or not lay["steer"] or self.steer_found == self.epoch:
+            return None
+        if self.steer_tried == self.epoch:
+            job = self.cal.job or {}
+            return "unable", (f"The steering wasn't centred: {job.get('note') or 'it stopped'} "
+                              "Turn Motors off and on to try again, or check the steering.")
+        r = self._calibrate_steer(self.epoch, True)
+        if not r["ok"]:
+            self.steer_tried = self.epoch
+            self.cal.set_job(what="steer", state="failed", auto=True, note=r["error"])
+            return "unable", r["error"]
+        return "centring", "Finding the steering's end stops and centring it first."
 
     def turn(self, action, side=None, epoch=None):
         """The turning circle: start (side left or right), keep (the page is still there), done, cancel."""
@@ -538,8 +570,44 @@ class Link:
                 "directErr": (self.telemetry or {}).get("directErr") if self._direct() else None,
                 "holds": self.holds,
                 "drops": self.drops,
-                "auto": dict(self.auto_info),
+                "auto": dict(self.auto_info, last=self.auto_last,
+                             test=round(max(0.0, self.auto_test["until"] - time.monotonic()), 1) if self.auto_test else None),
             }
+
+    def test_drive(self, epoch, action="start"):
+        """The page's Test drive: self-driving for TEST_S seconds without holding its button, slower
+        than usual, then it stops by itself. Like the button, it only drives while Motors is on and
+        the page keeps sending (so with the page in front); Stop or a pushed stick ends it."""
+        eye, robot = self.world.eye_now()  # the world's lock, before ours
+        travel = self.world.travelled()
+        with self.lock:
+            if action == "end":
+                if self.auto_test:
+                    self._end_test("Test stopped.")
+                return {"ok": True}
+            if self._direct():
+                return {"ok": False, "error": "The controller drives the brick directly. Press Back to the laptop on the Controller page first."}
+            if not self.armed or epoch != self.epoch:
+                return {"ok": False, "error": "Turn Motors on first."}
+            if self.turn_job:  # a steering search is fine: the test waits for it
+                return {"ok": False, "error": "Wait for the turning circle to finish."}
+            m = self.mapper.mapping
+            why = autopilot.ready(m, worldmap.layout(m), eye["kind"] if eye else None,
+                                  brake.facing(robot.get("eyeAngle", 0)))
+            if why:
+                return {"ok": False, "error": why}
+            self.auto.reset()
+            self.auto_test = {"epoch": epoch, "until": time.monotonic() + autopilot.TEST_S, "seconds": autopilot.TEST_S,
+                              "travel0": travel,
+                              "turns": 0, "backs": 0, "boxed": 0, "prev": None}
+            self.auto_last = ""
+        return {"ok": True, "seconds": autopilot.TEST_S}
+
+    def _end_test(self, why):
+        """Lock held."""
+        self.auto_last = autopilot.test_summary(why, self.auto_test)
+        self.auto_test = None
+        self.auto.reset()
 
     def _auto_see(self, eye, robot, now):
         """What the autopilot goes by, from the map. Takes the world's lock: call without ours."""
@@ -558,8 +626,21 @@ class Link:
         """Self-driving (pc/autopilot.py): while the page says its button is held, the autopilot's
         throttle and steering stand in for the sticks, before the mapping and the brake. Lock held."""
         conf = autopilot.settings(m.get("auto"))
-        held = bool(inp and inp.get("auto"))
-        if not held or conf["mode"] == "off" or self.cal_port or self.turn_job or self._direct():
+        test = self.auto_test
+        if test:
+            if not self.armed or test["epoch"] != self.epoch or inp is None or inp.get("stop"):
+                self._end_test("Test stopped: the page stopped sending. Keep it in front while the test runs.")
+            elif now >= test["until"]:
+                self._end_test("Test finished.")
+            elif autopilot.taking_over(inp):
+                self._end_test("Test stopped: you took over.")
+            elif see is not None:
+                test["travel"] = see["travel"]
+        test = self.auto_test
+        if test:  # chosen with the button, Off or not; slower than usual
+            conf = dict(conf, mode="sensors", speed=min(conf["speed"], autopilot.TEST_SPEED))
+        held = bool(inp and inp.get("auto")) or test is not None
+        if not held or conf["mode"] == "off" or self.turn_job or self._direct():
             if self.auto.since is not None:
                 self.auto.reset()
             self.auto_info = {"state": "off" if conf["mode"] == "off" else "ready", "note": "", "held": held}
@@ -573,8 +654,21 @@ class Link:
             self.auto.reset()
             self.auto_info = {"state": "you", "note": "You're driving. Let go of the sticks to hand back.", "held": True}
             return inp
+        wait = self._steer_first(lay, now)
+        if wait:
+            self.auto.reset()
+            if test and wait[0] == "unable":
+                self._end_test(f"Test stopped: {wait[1]}")
+            elif test:
+                test["until"] = now + test["seconds"]  # the 10 s start once the steering is centred
+            self.auto_info = {"state": wait[0], "note": wait[1], "held": True}
+            return inp
         thr, steer = self.auto.step(now, see, conf, brake.settings(m.get("brake")))
         self.auto_info = {"state": self.auto.state, "note": self.auto.note, "held": True}
+        if test and self.auto.state != test["prev"]:
+            test["prev"] = self.auto.state
+            for state, k in (("turn", "turns"), ("back", "backs"), ("boxed", "boxed")):
+                test[k] += self.auto.state == state
         return autopilot.as_input(inp, m, thr, steer)
 
     def _run(self):
@@ -587,7 +681,8 @@ class Link:
             dt, last_t = t0 - last_t, t0
             eye, robot = self.world.eye_now()  # its own lock, taken before ours
             view = self.world.camera_now(t0)
-            see = self._auto_see(eye, robot, t0) if (self.inp or {}).get("auto") else None  # the world's lock too
+            want_see = (self.inp or {}).get("auto") or self.auto_test
+            see = self._auto_see(eye, robot, t0) if want_see else None  # the world's lock too
             with self.lock:
                 s, want, epoch = self.sock, self.want, self.epoch
                 expired = self.armed and t0 - self.inp_at >= INPUT_STALE_S
@@ -1441,7 +1536,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(b, dict):
             return self._json({"ok": False, "error": "Expected an object."}, 400)
         drive = active_link()
-        if self.path in ("/api/arm", "/api/input", "/api/mapping", "/api/test", "/api/disconnect", "/api/vision",
+        if self.path in ("/api/arm", "/api/input", "/api/mapping", "/api/test", "/api/auto/test", "/api/disconnect", "/api/vision",
                          "/api/map/reset", "/api/map/placement/forget", "/api/map/robot") or self.path.startswith("/api/calibration/"):
             if b.get("practice") is not drive.practice:
                 return self._json({"ok": False, "rearm": True, "error": "The driving profile changed. Try again."})
@@ -1489,6 +1584,11 @@ class Handler(BaseHTTPRequestHandler):
             lines = mapping.test_lines(m, port, action, value, speed)
             ok = all([drive.send_line(x, epoch) for x in lines])
             self._json({"ok": ok, "error": None if ok else "Turn motors on first.", "ports": [x.split()[1] for x in lines]})
+        elif self.path == "/api/auto/test":
+            action = b.get("action", "start")
+            if action not in ("start", "end"):
+                return self._json({"ok": False, "error": "unknown action"})
+            self._json(drive.test_drive(epoch, action))
         elif self.path == "/api/stop":
             why = b.get("why")
             why = why.strip()[:120] if isinstance(why, str) and why.strip() else "a console page was closed or reloaded"

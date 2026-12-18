@@ -35,6 +35,8 @@ STALL_S = 1.5         # driving, but the wheels haven't moved for this long: sta
 STALL_CMS = 2.0       # cm/s: slower than this is standing still
 TAKEOVER = 0.3        # a stick pushed further than this takes over from the autopilot
 AGAIN_S = 3.0         # hitting something again this soon after a turn: keep turning the same way
+TEST_S = 10.0         # the page's Test drive: self-driving for this long, then it stops by itself ...
+TEST_SPEED = 30       # ... at no more than this % (or Speed, if that's lower)
 MODES = ("off", "sensors")
 BOXED = "Boxed in: too close to turn, and something behind. Drive it out with the sticks, then let go."
 
@@ -48,6 +50,20 @@ def settings(d):
     except (TypeError, ValueError, OverflowError):
         pass
     return out
+
+
+def times(n):
+    return "once" if n == 1 else "twice" if n == 2 else f"{n} times"
+
+
+def test_summary(why, test):
+    """How a Test drive went, in a sentence for the page."""
+    cm = test.get("travel", test["travel0"]) - test["travel0"]
+    did = [f"{what} {times(test[k])}" for what, k in (("turned", "turns"), ("backed up", "backs"),
+                                                       ("was boxed in", "boxed")) if test[k]]
+    if not did:
+        return f"{why} It drove {cm:.0f} cm without having to turn."
+    return f"{why} It drove {cm:.0f} cm, " + (" and ".join(did) if len(did) < 3 else f"{did[0]}, {did[1]} and {did[2]}") + "."
 
 
 def taking_over(inp):

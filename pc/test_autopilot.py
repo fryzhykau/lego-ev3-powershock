@@ -181,6 +181,15 @@ class InputTest(unittest.TestCase):
         self.assertTrue(ap.taking_over({"lx": 0.0, "ry": -0.6}))
         self.assertTrue(ap.taking_over({"r2": 0.5}))
 
+    def test_test_drive_summary(self):
+        t = {"travel0": 100.0, "travel": 184.4, "turns": 3, "backs": 1, "boxed": 0}
+        self.assertEqual(ap.test_summary("Test finished.", t),
+                         "Test finished. It drove 84 cm, turned 3 times and backed up once.")
+        t.update(turns=2, backs=0, boxed=1)
+        self.assertEqual(ap.test_summary("X.", t), "X. It drove 84 cm, turned twice and was boxed in once.")
+        t.update(turns=0, boxed=0)
+        self.assertEqual(ap.test_summary("X.", t), "X. It drove 84 cm without having to turn.")
+
     def test_settings(self):
         self.assertEqual(ap.settings(None), {"mode": "off", "speed": ap.CRUISE})
         self.assertEqual(ap.settings({"mode": "fly", "speed": 500}), {"mode": "off", "speed": 80})
@@ -224,8 +233,16 @@ class PracticeCarTest(unittest.TestCase):
         t = time.monotonic()
         while self.link.world.eye_now()[0] is None and time.monotonic() - t < 3:
             time.sleep(0.05)
-        self.epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        self.arm(centred=True)
         self.still = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "l2": 0.0, "r2": 0.0, "pad": False}
+
+    def arm(self, centred=False):
+        """Motors on. centred: as if the steering had been found already, which the practice car
+        takes about 5 s for: the tests that aren't about that skip it."""
+        self.epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        if centred:
+            with self.link.lock:
+                self.link.steer_found = self.epoch
 
     def tearDown(self):
         self.link.disconnect()
@@ -268,6 +285,110 @@ class PracticeCarTest(unittest.TestCase):
         self.hold(1.5, dict(self.still, auto=True))
         self.assertLess(abs(self.link.world.speed), 1)
         self.assertEqual(self.link.status()["auto"]["state"], "off")
+
+    def until_driving(self, inp, limit=10.0):
+        """Holds inp until self-driving is past the steering search; returns how long that took and the states seen."""
+        t, states = time.monotonic(), []
+        self.hold(0.1, inp)  # what the status said before this input is older than the console's next tick
+        while time.monotonic() - t < limit:
+            self.assertTrue(self.link.set_input(inp, self.epoch), self.link.status()["stopWhy"])
+            a = self.link.status()["auto"]
+            if not states or states[-1] != a["state"]:
+                states.append(a["state"])
+            if a["state"] not in ("ready", "centring"):
+                break
+            if a["state"] == "centring":
+                self.assertLess(abs(self.link.world.speed), 1, "it drove while the steering searched")
+            time.sleep(0.03)
+        return time.monotonic() - t, states
+
+    def test_self_driving_finds_the_steering_first_once_per_motors_on(self):
+        self.link.stop(self.epoch)
+        self.arm()
+        took, states = self.until_driving(dict(self.still, auto=True))
+        self.assertIn("centring", states)
+        self.assertEqual(states[-1], "cruise", states)
+        self.assertEqual(self.link.cal.job["state"], "done", self.link.cal.job)
+        self.assertGreater(took, 1)
+        self.hold(1.0, self.still)  # let go and hold again: no new search
+        took, states = self.until_driving(dict(self.still, auto=True))
+        self.assertNotIn("centring", states)
+        self.link.stop(self.epoch)  # Motors off and on: it searches again
+        self.arm()
+        _, states = self.until_driving(dict(self.still, auto=True))
+        self.assertIn("centring", states)
+
+    def test_test_drive_counts_its_seconds_from_when_the_steering_is_centred(self):
+        self.link.stop(self.epoch)
+        self.arm()
+        self.assertTrue(self.short_test(1.5)["ok"])
+        took, states = self.until_driving(self.still)
+        self.assertGreater(took, 1.5)  # longer than the test itself, and it hasn't finished
+        self.assertIn("centring", states)
+        self.assertIsNotNone(self.link.status()["auto"]["test"])
+        self.hold(2.0, self.still)
+        last = self.link.status()["auto"]["last"]
+        self.assertTrue(last.startswith("Test finished."), last)
+
+    def short_test(self, seconds=2.0):
+        keep, ap.TEST_S = ap.TEST_S, seconds
+        try:
+            return self.link.test_drive(self.epoch)
+        finally:
+            ap.TEST_S = keep
+
+    def test_test_drive_runs_for_a_while_then_stops_by_itself(self):
+        self.link.set_mapping(mapping.validate(dict(mapping.CAR, auto={"mode": "off"})))  # the button is the choice
+        self.assertFalse(self.link.test_drive(self.epoch + 1)["ok"])  # an old page
+        self.assertTrue(self.short_test(2.0)["ok"])
+        self.hold(1.2, self.still)  # no button held, just the page sending
+        self.assertGreater(abs(self.link.world.speed), 1)
+        self.assertIsNotNone(self.link.status()["auto"]["test"])
+        self.hold(1.5, self.still)
+        st = self.link.status()["auto"]
+        self.assertIsNone(st["test"])
+        self.assertTrue(st["last"].startswith("Test finished. It drove "), st["last"])
+        self.hold(0.6, self.still)
+        self.assertLess(abs(self.link.world.speed), 1)
+
+    def test_test_drive_is_slower(self):
+        self.assertTrue(self.short_test(3.0)["ok"])
+        top = []
+        self.hold(2.0, self.still, lambda: top.append(abs(self.link.world.speed)))
+        self.link.test_drive(self.epoch, "end")
+        self.hold(1.0, self.still)
+        quick = []
+        self.hold(2.0, dict(self.still, auto=True), lambda: quick.append(abs(self.link.world.speed)))
+        self.assertLess(max(top), max(quick) * 0.75)  # 30% against Speed 60%
+
+    def test_stop_ends_the_test_drive_for_good(self):
+        self.assertTrue(self.short_test(5.0)["ok"])
+        self.hold(0.5, self.still)
+        self.link.stop(self.epoch)
+        self.assertIn("motors went off", self.link.status()["auto"]["last"])
+        self.arm(centred=True)
+        self.hold(1.0, self.still)
+        self.assertLess(abs(self.link.world.speed), 1)
+        self.assertIsNone(self.link.status()["auto"]["test"])
+
+    def test_a_quiet_page_or_a_pushed_stick_ends_the_test_drive(self):
+        self.assertTrue(self.short_test(5.0)["ok"])
+        self.hold(0.5, self.still)
+        time.sleep(c.INPUT_STALE_S + 0.3)  # the page stopped sending: lost focus, or closed
+        st = self.link.status()
+        self.assertIn("page stopped sending", st["auto"]["last"])
+        self.assertIsNone(st["auto"]["test"])
+        time.sleep(0.5)
+        self.assertLess(abs(self.link.world.speed), 1)
+
+        self.arm(centred=True)  # a quiet page switches Motors off too
+        self.hold(0.5, self.still)
+        self.assertLess(abs(self.link.world.speed), 1)  # and switching them on again doesn't bring the test back
+        self.assertTrue(self.short_test(5.0)["ok"])
+        self.hold(0.5, dict(self.still, ry=0.8))
+        self.assertIn("you took over", self.link.status()["auto"]["last"])
+        self.hold(1.0, self.still)
+        self.assertLess(abs(self.link.world.speed), 1)
 
     def test_a_pushed_stick_takes_over(self):
         self.hold(1.0, dict(self.still, auto=True))
