@@ -248,10 +248,10 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md), which also describes how to 
 The brick reads the controller itself, with no laptop or WiFi in between, so there's no lag. It drives with your controls from the Driving page. The brick still sends its status to the console over WiFi (battery, ports, motor angles, sensors, signal), so the map and the camera picture keep working; the obstacle brake is off, because the laptop only watches.
 
 1. **Pair the controller with Windows first** (way A), so the console can read its address.
-2. **Switch:** on the Controller page, choose **Straight to the EV3**, then **Find in Windows** and **Drive from the brick**. The console writes your controls to the brick, swaps its program for *powershock-bt.jar* and switches the brick's Bluetooth on. It takes about 30 seconds. Leave the steering straight: it keeps the centre it has now.
+2. **Switch:** click the brick icon in the top bar, just after the controller (or, on the Controller page, choose **Straight to the EV3**, then press **Drive from the brick**). The console reads the controller's address from Windows by itself (**Use another controller** takes a typed one), writes your controls to the brick, swaps its program for *powershock-bt.jar* and switches the brick's Bluetooth on. It takes about 30 seconds. Leave the steering straight: it keeps the centre it has now.
 3. **Connect the controller:** turn it off (hold **PS** for about 10 seconds), then hold **Share + PS** until it double-blinks. The page shows when the brick has it.
 4. **Drive:** **Options** switches motors on, **✕** off. If the controller drops, the motors stop and stay off until you press Options again.
-5. **Back:** **Back to the laptop** starts the usual program again; then press **PS** on the controller and it reconnects to the laptop.
+5. **Back:** the same top-bar icon (green while the brick drives), or **Back to the laptop**, starts the usual program again; then press **PS** on the controller and it reconnects to the laptop.
 6. **If it fails:** the page shows the brick's last error.
    - `errno 110/111/112/113`: the controller refused the unpaired brick, or wasn't in pairing mode. Try step 3 again; if it keeps failing, use A.
    - `16` or `98`: leJOS's Bluetooth service holds the channels.

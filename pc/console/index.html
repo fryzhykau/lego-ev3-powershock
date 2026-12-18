@@ -710,6 +710,7 @@
   #gpDetails { margin-top: 10px; font-size: 13px; } #gpDetails summary { cursor: pointer; color: var(--muted); } #gpDetails .kv { margin-top: 6px; }
   /* status bar: the controller's own battery */
   .pad-ico { width: 18px; height: 18px; flex: none; color: var(--muted); }
+  #sbDirect.go { color: var(--go); }
   #sbPadItem.go .pad-ico { color: var(--go); } #sbPadItem.warn .pad-ico { color: var(--warn); }
   #sbPadBatt { width: 18px; height: 9px; } #sbPadBatt::after { top: 1.5px; height: 3px; }
   @media (max-width: 960px) { #sbPadItem #sbPad { display: none; } }
@@ -1142,6 +1143,8 @@
   .dirmacrow { display: flex; gap: 10px; align-items: center; }
   .dirmacrow input { font-family: ui-monospace, Consolas, monospace; letter-spacing: .02em; max-width: 220px; }
   .dirbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .dirmore summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .dirmore[open] summary { margin-bottom: 8px; }
   .direct .note { margin-top: 0; }
   .direct .note:empty { display: none; }
   .steps .what { font-weight: 600; } .steps .how { color: var(--muted); font-size: 13px; } .steps .btn { margin-top: 6px; }
@@ -1204,6 +1207,7 @@
   <button class="si" data-go="program" title="PowerShock program" id="sbProgItem"><svg class="sbico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg><span class="dot" id="sbProgDot"></span><span id="sbProg">PowerShock on the brick: checking…</span></button>
   <span class="sep hide-s"></span>
   <button class="si" id="sbPadItem" popovertarget="srcMenu" aria-haspopup="true" aria-expanded="false" title="Drive with the controller or the keyboard"><svg class="pad-ico gp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 3.9 3.1l.9 4.3a2.3 2.3 0 0 1-4 1.9L15.6 15H8.4l-2.2 2.3a2.3 2.3 0 0 1-4-1.9l.9-4.3A4 4 0 0 1 7 8z"/><path d="M7.5 10.5v3M6 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="12.8" r=".6" fill="currentColor"/></svg><svg class="pad-ico kb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9.5 10h1M13 10h1M16.5 10h1M7 14h10"/></svg><span class="dot hidden" id="sbPadDot"></span><span id="sbPad">No controller</span><span class="batt hidden" id="sbPadBatt"><i></i></span><b id="sbPadPct" class="hidden"></b><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg></button>
+  <button class="si" id="sbDirect" aria-pressed="false" title="Drive from the brick: the controller connects straight to the EV3, with no WiFi lag" aria-label="Drive from the brick: the controller connects straight to the EV3, with no WiFi lag"><svg class="sbico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="13" y="3" width="9" height="18" rx="2.5"/><rect x="15.5" y="6" width="4" height="3.5" rx=".6"/><path d="M2 12h8M7 8.5l3.5 3.5L7 15.5"/></svg></button>
   <span class="sep"></span>
   <button class="si hidden" data-go="driving" id="sbBrakeItem" title="Obstacle brake"><span class="dot" id="sbBrakeDot"></span><span id="sbBrake"></span></button>
   <label class="si sbarm" id="sbArmItem" title="Motors: slide right to switch them on at that speed limit, all the way left for off. Space or Esc stops everything."><svg class="armico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><input id="armRange" type="range" min="0" max="100" step="5" value="0" aria-label="Motors: 0 is off, otherwise on at this speed limit" aria-valuetext="Off"><b id="sbArm">Off</b><span class="opt" id="sbRate"></span></label>
@@ -1495,14 +1499,16 @@
               <p class="help" style="margin-bottom:8px">The brick reads the controller itself, with no laptop or WiFi in between, so there's no lag. It drives with your controls from the Driving page. The brick still sends its battery, sensors and motor angles here over WiFi, so the map keeps working, but the obstacle brake is off. Experimental: some controllers refuse a brick they aren't paired with.</p>
               <div class="direct">
                 <div class="dirstate" id="dirState" aria-live="polite"><span class="dot" id="dirDot"></span><div><b id="dirTitle">Driving from this laptop</b><div class="muted" id="dirBody"></div></div></div>
-                <label class="field dirmac"><span>Controller address</span>
-                  <span class="dirmacrow"><input type="text" id="dirMac" spellcheck="false" autocomplete="off" placeholder="AA:BB:CC:DD:EE:FF" aria-describedby="dirMacHint"><button class="link" id="dirFind">Find in Windows</button></span>
-                  <span class="help" id="dirMacHint">The DualShock's Bluetooth address, read from Windows once it's paired with this laptop.</span></label>
                 <div class="dirbtns"><button class="btn go" id="dirStart">Drive from the brick</button><button class="btn dark hidden" id="dirStop">Back to the laptop</button></div>
                 <p class="note" id="dirNote"></p>
+                <details class="dirmore" id="dirMore"><summary>Use another controller</summary>
+                  <label class="field dirmac"><span>Controller address</span>
+                    <span class="dirmacrow"><input type="text" id="dirMac" spellcheck="false" autocomplete="off" placeholder="AA:BB:CC:DD:EE:FF" aria-describedby="dirMacHint"><button class="link" id="dirFind">Find in Windows</button></span>
+                    <span class="help" id="dirMacHint">Drive from the brick reads this from Windows by itself, where the controller is paired with this laptop. Type an address only to use another controller.</span></label>
+                </details>
               </div>
               <ol class="steps" id="dirSteps">
-                <li class="now"><span class="tick"></span><div><div class="what">Press Drive from the brick</div><div class="how">The brick swaps its program (about 30 seconds) and switches Bluetooth on. Leave the wheels straight: steering keeps the centre it has now.</div></div></li>
+                <li class="now"><span class="tick"></span><div><div class="what">Press Drive from the brick</div><div class="how">It finds your controller in Windows, copies your controls to the brick, swaps the brick's program (about 30 seconds) and switches Bluetooth on. Leave the wheels straight: steering keeps the centre it has now.</div></div></li>
                 <li class="now"><span class="tick"></span><div><div class="what">Turn the controller off, then hold Share + PS</div><div class="how">Hold <b>PS</b> for about 10 seconds until the light bar goes dark. Then hold <b>Share</b> and <b>PS</b> until it flashes in quick double blinks. The brick finds it within a few seconds.</div></div></li>
                 <li class="now"><span class="tick"></span><div><div class="what">Press Options to switch motors on</div><div class="how"><b>✕</b> switches them off again. If the controller drops, the motors stop and stay off until you press Options.</div></div></li>
                 <li class="now"><span class="tick"></span><div><div class="what">Coming back</div><div class="how">Press <b>Back to the laptop</b>, then <b>PS</b> on the controller: it reconnects to this laptop, which it's still paired with. ESCAPE on the brick also ends the direct program.</div></div></li>
@@ -2548,7 +2554,21 @@ function drawDirect() {
   $("dirMac").disabled = on;
   const n = !on ? 0 : st === "driving" ? 3 : st === "connected" ? 2 : 1;
   [...$("dirSteps").children].forEach((li, i) => { li.className = i < n ? "done" : "now"; });
+  const sd = $("sbDirect"), tip = on ? `${title}. Click to go back to the laptop.`
+    : "Drive from the brick: the controller connects straight to the EV3, with no WiFi lag";
+  sd.classList.toggle("go", on); sd.setAttribute("aria-pressed", on);
+  if (sd.title !== tip) { sd.title = tip; sd.setAttribute("aria-label", tip); }
 }
+// The top bar's shortcut: one click switches over (or back), on the Controller page, where the
+// progress and the next step (Share + PS on the controller) show.
+$("sbDirect").addEventListener("click", () => {
+  const on = !!(S.direct && S.direct.running);
+  location.hash = "controller";
+  S.pairOpen = true; drawController();
+  document.querySelector('#pairTabs [data-t="ev3"]').click();
+  requestAnimationFrame(() => $("pair-ev3").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  $(on ? "dirStop" : "dirStart").click();
+});
 async function pollDirect() {
   const h = directHost();
   if (!h || (S.fake && S.fake.running)) { S.direct = null; drawDirect(); return; }
@@ -2569,7 +2589,10 @@ async function findController() {
   setNote("dirNote", "Asking Windows…");
   const r = await api("/api/direct/controllers", {});
   const c = (r && r.controllers) || [];
-  if (!c.length) return setNote("dirNote", "No DualShock 4 is paired with this laptop. Pair it on the Bluetooth tab first, or type its address.", "bad");
+  if (!c.length) {
+    $("dirMore").open = true;
+    return setNote("dirNote", "No DualShock 4 is paired with this laptop. Pair it on the Bluetooth tab first, or type its address below.", "bad");
+  }
   $("dirMac").value = c[0]; localStorage.setItem("ds4mac", c[0]);
   setNote("dirNote", c.length > 1 ? `Found ${c.length} controllers and chose the first. Type another address to use that one.` : "Found your controller.", "ok");
 }
