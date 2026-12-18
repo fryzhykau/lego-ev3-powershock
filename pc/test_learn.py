@@ -141,26 +141,38 @@ class FeltTest(unittest.TestCase):
     def test_wheels_turning_at_full_lock_with_no_turn_on_the_gyro_mean_it_is_stuck(self):
         """The real car pushed against a table leg it couldn't see: wheels turning, gyro still."""
         self.m.feed(tel(0, 0, d=80, gy=0), self.car)
-        for i in range(1, 8):
+        for i in range(1, 12):
             self.m.feed(tel(i * 40, i * 40, d=80, gy=0), self.car)
         self.assertTrue(self.m.slipping)
         self.assertEqual(len(self.m.felt), 1)
-        # each stretch it counted is taken back once it's checked (every SLIP_CM): it's never further than that
-        self.assertLess(math.hypot(*self.m.position()), w.SLIP_CM)
+        # each stretch it counted is taken back once it's checked (every SLIP_CM), except the first after
+        # setting off, which isn't judged: never further than two stretches
+        self.assertLess(math.hypot(*self.m.position()), 2 * w.SLIP_CM + 1)
         self.assertIsNotNone(self.m.ahead_felt())  # right in front of its nose now
         # with the wheels turned that may have been grip: a tentative mark, off the map's grid, that fades
         self.assertFalse(self.m.snapshot()["felt"][0][2])
         self.assertEqual(self.m.snapshot()["cells"], [])
         self.assertIsNone(self.m.ahead_felt(now=time.monotonic() + w.FELT_TENTATIVE_S + 1))
 
+    def test_understeer_on_carpet_is_not_stuck(self):
+        """On the real car the drive check drove with the wheels half turned: on thick carpet it went
+        on almost straight (the turned front wheels slid over the pile), the gyro saw little turning,
+        and the map took that for stuck. The ultrasonic saw it move 11 cm all along."""
+        cpd = w.cm_per_deg(self.m.robot)
+        self.m.feed(tel(0, 0, d=80, us=120, gy=0), self.car)
+        for i in range(1, 12):
+            self.m.feed(tel(i * 40, i * 40, d=80, us=round(120 - i * 40 * cpd), gy=0), self.car)
+        self.assertFalse(self.m.slipping)
+        self.assertEqual(self.m.felt, [])
+
     def test_standing_still_clears_the_verdict(self):
         """On the real car the flag stayed on through 36 s of standing boxed in: driving on again,
         self-driving would have taken it for spinning wheels and backed off at once."""
         self.m.feed(tel(0, 0, d=80, gy=0), self.car)
-        for i in range(1, 8):
+        for i in range(1, 12):
             self.m.feed(tel(i * 40, i * 40, d=80, gy=0), self.car)
         self.assertTrue(self.m.slipping)
-        self.m.feed(tel(7 * 40, 7 * 40, d=80, gy=0), self.car)  # the wheels stopped
+        self.m.feed(tel(11 * 40, 11 * 40, d=80, gy=0), self.car)  # the wheels stopped
         self.assertFalse(self.m.slipping)
         self.assertEqual(len(self.m.felt), 1)  # the mark stays
 

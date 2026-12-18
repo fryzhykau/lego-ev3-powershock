@@ -467,10 +467,17 @@ class WorldMap:
             return
         self.slip, self.slip_dir = None, w["dir"]
         wheels, turned = abs(math.degrees(w["wheels"])), abs(math.degrees(w["turned"]))
-        slip = has_gyro and wheels >= SLIP_TURN_DEG and turned < SLIP_DEG
-        if not slip and w["settled"] and wheels < SLIP_DEG * 2 and turned < SLIP_DEG * 2:  # straight: the distance must change
-            slip = any(w["eye"].get(k) is not None and readings.get(k) is not None
-                       and abs(readings[k] - w["eye"][k]) < SLIP_SEEN_CM for k in ("us", "ir"))
+        both = [k for k in ("us", "ir") if w["eye"].get(k) is not None and readings.get(k) is not None]
+        seen_move = any(abs(readings[k] - w["eye"][k]) >= SLIP_SEEN_CM for k in both)
+        # Just set off, or changed direction: the ultrasonic lags half a second, and the turned wheels
+        # may not have bitten yet, so the first stretch isn't judged. And a distance ahead that changed
+        # means it moved, whatever the gyro says: on thick carpet turned front wheels slide over the pile
+        # (understeer), so the car goes on almost straight and the gyro sees little turning.
+        slip = False
+        if w["settled"] and not seen_move:
+            slip = has_gyro and wheels >= SLIP_TURN_DEG and turned < SLIP_DEG
+            if not slip and wheels < SLIP_DEG * 2 and turned < SLIP_DEG * 2:  # straight: the distance must change
+                slip = bool(both)
         self.slipping = slip
         if slip and w["dir"]:
             o.x, o.y = w["x"], w["y"]  # it didn't really go anywhere
