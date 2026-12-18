@@ -13,8 +13,10 @@ One infrared or ultrasonic sensor sees a narrow line straight ahead, so the plan
             the other way (a three-point turn), then turn again. The sensors only look ahead, but
             the map remembers what they saw before the car turned, so it backs up only as far as
             the map shows room, and stops if the wheels stall (it bumped into something unseen);
+  - unstick: stuck with the wheels turned (the gyro sees no turning): the same way with them
+            straight, briefly; if it moves, it was grip (thick carpet), not something in the way;
   - boxed:  a car too close to turn, with no room behind either: wait for the way ahead to clear,
-            or for someone to drive it out;
+            or for someone to drive it out, trying to back out straight every BOXED_RETRY_S;
   - blind:  no fresh reading: wait.
 A stick pushed while it drives hands control back at once, for as long as the stick is held.
 """
@@ -30,6 +32,9 @@ TURN_MAX_S = 4.0      # a turn that takes longer than this is stuck: back up
 BACK_CM = 25.0        # back up this far (the sensor looks ahead, so backing up is blind: keep it short) ...
 BACK_MAX_S = 7.0      # ... or for this long at most: on thick carpet with tired batteries a car backed up
                       # at 4 cm/s, so a shorter limit left it 10 cm back, too little room to turn
+UNSTICK_S = 2.0       # stuck with the wheels turned: the same way with them straight for this long at most ...
+UNSTICK_CM = 6.0      # ... and if it moves this far, it was grip, not something in the way
+BOXED_RETRY_S = 8.0   # boxed in this long: try backing out straight
 BACK_SPARE = 12.0     # cm: stop this far short of anything the map shows behind (the tail behind the axle, map slack)
 BACK_MIN = 5.0        # cm: less room than this behind isn't worth backing into
 STALL_S = 1.5         # driving, but the wheels haven't moved for this long: stalled
@@ -553,6 +558,8 @@ class Autopilot:
         self.travel0 = 0.0      # cm driven when backing up began
         self.moving_at = None   # when the wheels last moved while it asked them to
         self.bumped = False     # backing up stalled: something unseen is behind, until it drives off again
+        self.unstuck_tried = False  # tried the same way with the wheels straight since it last cruised
+        self.unstick_dir = 1
         self.note = ""
 
     def _go(self, state, now, see):
@@ -630,7 +637,13 @@ class Autopilot:
                 self.moving_at = now
             elif spinning or (now - self.moving_at >= STALL_S and t >= STALL_S):
                 self.moving_at = None
-                if self.state == "back":
+                if (spinning and self.state in ("back", "turn") and not self.unstuck_tried
+                        and not see.get("tank")):
+                    # stuck with the wheels turned: on thick carpet that can be grip, not an obstacle
+                    # (front wheels at full lock plough the pile). The same way with them straight tells.
+                    self.unstuck_tried, self.unstick_dir = True, -1 if self.state == "back" else 1
+                    self._go("unstick", now, see)
+                elif self.state == "back":
                     self.bumped = True  # the sensors can't see it, but it's there: no more backing up here
                     self._go("turn", now, see)
                 else:
@@ -639,9 +652,31 @@ class Autopilot:
         else:
             self.moving_at = None
 
+        if self.state == "unstick":
+            moved = abs(see.get("travel", 0.0) - self.travel0)
+            if moved >= UNSTICK_CM:
+                self._go("turn", now, see)  # it moves with the wheels straight: it was grip; go on turning
+                t = 0.0
+            elif t >= UNSTICK_S:
+                if self.unstick_dir < 0:
+                    self.bumped = True  # it can't back even with the wheels straight: something is there
+                    self._go("turn", now, see)
+                else:
+                    self._back(now, see)
+                t = 0.0
+            else:
+                self.note = "Stuck with the wheels turned: trying with them straight."
+                return self.unstick_dir * slow, 0.0
+
         if self.state == "boxed":
             if dist >= clear_at:
                 self._go("cruise", now, see)
+            elif t >= BOXED_RETRY_S and not see.get("tank"):
+                # what boxed it in may have been grip, or a mark that has faded: try backing out straight
+                self.bumped, self.unstuck_tried, self.unstick_dir = False, True, -1
+                self._go("unstick", now, see)
+                self.note = "Boxed in: trying to back out with the wheels straight."
+                return -slow, 0.0
             else:
                 self.note = BOXED
                 return 0.0, 0.0
@@ -653,6 +688,7 @@ class Autopilot:
                 t = 0.0
             else:
                 self.bumped = False  # driving off forwards: whatever it bumped is behind it now
+                self.unstuck_tried = False
                 goal = see.get("goal")
                 if goal:
                     return self._towards(goal, cruise, slow, see)

@@ -191,6 +191,40 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(a.state, "back")
         self.assertLess(thr, 0)
 
+    def test_stuck_backing_at_full_lock_tries_straight_first(self):
+        """On the real car, on thick carpet, it got stuck backing at full lock with nothing behind: the
+        front wheels ploughed the pile and the back ones spun. Straight, it would have moved."""
+        a = ap.Autopilot()
+        blocked_while_turning(a)
+        self.assertEqual(a.state, "back")
+        thr, steer = a.step(0.3 + ap.STALL_S + 0.1, dict(see(dist=BRAKE["stop"] + 4, travel=100), slipping=True),
+                            CONF, BRAKE)
+        self.assertEqual(a.state, "unstick")
+        self.assertEqual((thr < 0, steer), (True, 0.0))  # back, wheels straight
+        a.step(0.3 + ap.STALL_S + 0.6, see(dist=BRAKE["stop"] + 6, travel=100 + ap.UNSTICK_CM), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")  # it moved: it was grip
+        self.assertFalse(a.bumped)
+
+    def test_stuck_straight_too_means_something_is_there(self):
+        a = ap.Autopilot()
+        blocked_while_turning(a)
+        start = 0.3 + ap.STALL_S + 0.1
+        a.step(start, dict(see(dist=BRAKE["stop"] + 4, travel=100), slipping=True), CONF, BRAKE)
+        self.assertEqual(a.state, "unstick")
+        a.step(start + ap.UNSTICK_S + 0.1, see(dist=BRAKE["stop"] + 4, travel=101), CONF, BRAKE)
+        self.assertTrue(a.bumped)
+        self.assertEqual(a.state, "boxed")  # too close to turn, and now sure something is behind
+
+    def test_boxed_in_tries_backing_out_straight_now_and_then(self):
+        a = ap.Autopilot()
+        blocked_while_turning(a, behind=ap.BACK_SPARE + 2)
+        self.assertEqual(a.state, "boxed")
+        self.assertEqual(a.step(1.0, see(dist=BRAKE["stop"] + 2, behind=ap.BACK_SPARE + 2), CONF, BRAKE), (0.0, 0.0))
+        thr, steer = a.step(0.3 + ap.BOXED_RETRY_S + 0.1, see(dist=BRAKE["stop"] + 2, behind=ap.BACK_SPARE + 2),
+                            CONF, BRAKE)
+        self.assertEqual(a.state, "unstick")
+        self.assertEqual((thr < 0, steer), (True, 0.0))
+
     def test_no_fresh_reading_waits(self):
         a = ap.Autopilot()
         a.step(0.0, see(), CONF, BRAKE)

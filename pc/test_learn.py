@@ -2,6 +2,7 @@
 import math
 import os
 import tempfile
+import time
 import unittest
 
 import ev3_brick
@@ -147,7 +148,10 @@ class FeltTest(unittest.TestCase):
         # each stretch it counted is taken back once it's checked (every SLIP_CM): it's never further than that
         self.assertLess(math.hypot(*self.m.position()), w.SLIP_CM)
         self.assertIsNotNone(self.m.ahead_felt())  # right in front of its nose now
-        self.assertTrue(self.m.snapshot()["cells"])
+        # with the wheels turned that may have been grip: a tentative mark, off the map's grid, that fades
+        self.assertFalse(self.m.snapshot()["felt"][0][2])
+        self.assertEqual(self.m.snapshot()["cells"], [])
+        self.assertIsNone(self.m.ahead_felt(now=time.monotonic() + w.FELT_TENTATIVE_S + 1))
 
     def test_standing_still_clears_the_verdict(self):
         """On the real car the flag stayed on through 36 s of standing boxed in: driving on again,
@@ -166,6 +170,10 @@ class FeltTest(unittest.TestCase):
             self.m.feed(tel(i * 40, i * 40, us=60), self.car)
         self.assertTrue(self.m.slipping)
         self.assertEqual(self.m.felt[-1][2], 1)
+        # straight at it and still stuck: something is there, for good
+        self.assertIsNone(self.m.felt[-1][3])
+        self.assertTrue(self.m.snapshot()["cells"])
+        self.assertIsNotNone(self.m.ahead_felt(now=time.monotonic() + w.FELT_TENTATIVE_S + 1))
 
     def test_backing_into_something_marks_behind(self):
         self.m.feed(tel(0, 0, us=60), self.car)

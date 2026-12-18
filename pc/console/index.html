@@ -3442,7 +3442,7 @@ function drawAuto() {
   const now = a.test != null ? a.note || "Test drive" : !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
     : a.note || "";
   if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
-  const driving = ["centring", "checking", "circling", "uturn", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
+  const driving = ["centring", "checking", "circling", "uturn", "cruise", "turn", "back", "unstick", "boxed", "blind"].includes(a.state);
   $("autoNow").classList.toggle("autogo", driving);
   const testing = a.test != null;
   if (driving) setHTML($("camHud"), `<b>●</b> ${testing ? "Test drive" : "Self-driving"} · ${esc(a.note || "")} · ${testing ? "Stop or push a stick to end it" : `let go of ${key} to stop`}`);

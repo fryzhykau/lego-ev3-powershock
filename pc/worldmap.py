@@ -87,6 +87,7 @@ SLIP_TURN_DEG = 4.0
 SLIP_SEEN_CM = 2.0   # ... or, going straight at something, the distance ahead changing less than this
 TAIL_CM = 10.0       # how far the robot sticks out behind the driven axle, for marking what it backs into
 FELT_KEEP = 100      # most felt marks kept
+FELT_TENTATIVE_S = 30.0  # stuck with the wheels turned can be grip, not an obstacle: that mark fades after this
 FELT_REACH = 60.0    # cm: how far ahead of the nose ahead_felt() looks
 FIT_BIN = 5.0       # cm: one placement sample is kept per this much distance
 FIT_KEEP = 20       # most placement samples kept
@@ -357,7 +358,9 @@ class WorldMap:
             self.slipping = False  # the last stretch's wheels turned but the robot didn't
             self.prev_readings = {}  # the range readings before the latest move, where a stretch starts from
             self.slip_dir = 0  # which way the last checked stretch went (0: it had stopped)
-            self.felt = []  # where it pushed against something it couldn't see: (x, y, 1 ahead / -1 behind)
+            # where it got stuck against something it couldn't see: (x, y, 1 ahead / -1 behind, until):
+            # until is None for a sure mark, else when a tentative one fades
+            self.felt = []
 
     def relink(self):
         with self.lock:
@@ -428,18 +431,21 @@ class WorldMap:
                 miss, dist, kind = min((m, d - (front - a), k) for m, d, k, a in seen)
                 self.eye = {"dist": round(max(0.0, dist), 1), "hit": not miss, "kind": kind, "at": now,
                             "speed": round(self.speed, 1), "ahead": round(front * 10, 1)}
-            self._check_slip(r, readings, gyro is not None, x0, y0)
+            self._check_slip(r, readings, gyro is not None, x0, y0, now)
             self.prev_readings = readings
             if lay and abs(r["eyeAngle"]) < 10:
                 self.learner.step(floor, readings, o.ds / cm_per_deg(r), math.degrees(o.dth), self.slipping,
                                   cm_per_deg(r))
 
-    def _check_slip(self, r, readings, has_gyro, x0, y0):
+    def _check_slip(self, r, readings, has_gyro, x0, y0, now):
         """Every SLIP_CM by the wheels: did the robot really move? With a gyro, the wheels' angles turning
         it while the gyro sees nothing means it didn't; going straight at something, so does a distance
         ahead that stays put. Then it's pushing against something it can't see (a thin table leg), or
         spinning its wheels: the map takes back the distance it counted and marks something there
-        (a felt mark), ahead or behind, so self-driving keeps away from it. Lock held."""
+        (a felt mark), ahead or behind, so self-driving keeps away from it. Stuck with the wheels
+        turned may only be grip (on thick carpet, front wheels at full lock plough the pile and the
+        driven ones spin), so that mark is tentative and fades; stuck with them straight, something is
+        there, and the mark is sure. Lock held."""
         o = self.odo
         way = 1 if o.ds > 0 else -1 if o.ds < 0 else 0
         if not way:
@@ -468,25 +474,31 @@ class WorldMap:
         self.slipping = slip
         if slip and w["dir"]:
             o.x, o.y = w["x"], w["y"]  # it didn't really go anywhere
-            self._feel(r, w["dir"])
+            self._feel(r, w["dir"], wheels < SLIP_TURN_DEG, now)
 
-    def _feel(self, r, way):
-        """A felt mark: something across the robot's nose (way 1) or tail (-1). Lock held."""
+    def _feel(self, r, way, sure, now):
+        """A felt mark: something across the robot's nose (way 1) or tail (-1). Only a sure one goes on
+        the map's grid (which keeps it); a tentative one is kept in the list until it fades. Lock held."""
         o, g = self.odo, self.grid
         at = max(r["eyeAhead"], r["usAhead"]) / 10 + 2 if way > 0 else -TAIL_CM
         half = r["track"] / 20 + 2
         c, s = math.cos(o.th), math.sin(o.th)
         cx, cy = o.x + at * c, o.y + at * s
         w = -half
-        while w <= half:
+        while sure and w <= half:
             ij = g.index(cx - w * s, cy + w * c)
             if ij is not None:
                 g._add(ij, LO_HIT * 2)
             w += g.cell / 2
-        self.felt.append((round(cx, 1), round(cy, 1), way))
+        self.felt.append((round(cx, 1), round(cy, 1), way, None if sure else now + FELT_TENTATIVE_S))
         del self.felt[:-FELT_KEEP]
 
-    def ahead_felt(self, reach=FELT_REACH):
+    def _felt_now(self, now):
+        """The felt marks that haven't faded. Lock held."""
+        now = time.monotonic() if now is None else now
+        return [f for f in self.felt if f[3] is None or f[3] > now]
+
+    def ahead_felt(self, reach=FELT_REACH, now=None):
         """How far ahead of the nose the nearest felt mark is (cm), within the robot's width, or None:
         the sensors can't see what it felt, so self-driving goes by this as well."""
         with self.lock:
@@ -495,7 +507,7 @@ class WorldMap:
             half = r["track"] / 20 + 2
             c, s = math.cos(o.th), math.sin(o.th)
             best = None
-            for fx, fy, _ in self.felt:
+            for fx, fy, *_ in self._felt_now(now):
                 dx, dy = fx - o.x, fy - o.y
                 along, across = dx * c + dy * s - front, -dx * s + dy * c
                 # still pushing, the map counts on up to SLIP_CM past the mark before taking it back:
@@ -549,25 +561,34 @@ class WorldMap:
                 out.append(score)
             return out[0], out[1]
 
-    def behind(self, reach=BEHIND_REACH):
+    def behind(self, reach=BEHIND_REACH, now=None):
         """How far behind the driven axle the map shows something, in cm, within `reach`, or None.
         The sensors only look ahead, but whatever they saw before the robot turned is still on the
         map, so backing up needn't be completely blind. Looks along a strip as wide as the wheels
-        (plus a little); cells never seen count as free, since there's nothing better to go by."""
+        (plus a little); cells never seen count as free, since there's nothing better to go by.
+        Felt marks count too, tentative ones as long as they last."""
         with self.lock:
             o, g = self.odo, self.grid
             half = self.robot["track"] / 20 + 3
             c, s = math.cos(o.th), math.sin(o.th)
+            best = None
+            for fx, fy, *_ in self._felt_now(now):
+                dx, dy = fx - o.x, fy - o.y
+                back, across = -(dx * c + dy * s), -dx * s + dy * c
+                if 0 <= back <= reach and abs(across) <= half and (best is None or back < best):
+                    best = back
             step = g.cell / 2
             for n in range(int(g.cell / step), int(reach / step) + 1):  # from one cell back: not under the robot
                 r = n * step
+                if best is not None and r >= best:
+                    break
                 w = -half
                 while w <= half:
                     ij = g.index(o.x - r * c - w * s, o.y - r * s + w * c)
                     if ij is not None and g.lo[ij[0] * g.size + ij[1]] > SHOW:
                         return r
                     w += step
-            return None
+            return best
 
     def eye_now(self):
         """The latest range reading for the brake, with the robot's measured speed, and the robot's settings."""
@@ -764,7 +785,7 @@ class WorldMap:
                 "learned": dict(self.learner.snapshot(), floor=self.floor, gear=round(self.gear_used, 3),
                                 using=self.learner.cm_per_deg(self.floor) is not None),
                 "slipping": self.slipping,
-                "felt": [[x, y] for x, y, _ in self.felt],
+                "felt": [[x, y, until is None] for x, y, _, until in self._felt_now(now)],
                 "layout": self.lay["type"] if self.lay else None,
                 "sensors": self.sensors if live else {},
                 "eye": {k: v for k, v in self.eye.items() if k != "at"} if self.eye and live else None,
