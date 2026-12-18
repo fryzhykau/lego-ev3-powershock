@@ -1427,8 +1427,9 @@
         <div class="card-head"><h2>Self-driving</h2><span class="muted" id="autoNow" aria-live="polite"></span></div>
         <div class="brakeset" id="autoSet"></div>
         <div class="autotest">
-          <button class="btn" id="autoTestBtn">Test drive for 10 s</button>
-          <span class="muted" id="autoLast" aria-live="polite">First a car finds its steering's end stops and centres it, then drives a little forward and back to check which way is forward. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.</span>
+          <button class="btn" data-autotest="home" title="Drives at least 5 m by itself, then finds its way back to where it started">Test 1: out 5 m and back</button>
+          <button class="btn" data-autotest="roam" title="Drives by itself for a minute, steering clear of what it finds">Test 2: free roam (60 s)</button>
+          <span class="muted" id="autoLast" aria-live="polite">Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.</span>
         </div>
       </div>
       <div class="card" style="margin-top:16px" id="calCard">
@@ -3438,26 +3439,28 @@ function drawAuto() {
   if (driving) setHTML($("camHud"), `<b>●</b> ${testing ? "Test drive" : "Self-driving"} · ${esc(a.note || "")} · ${testing ? "Stop or push a stick to end it" : `let go of ${key} to stop`}`);
   // the top bar: lit for as long as self-driving has the car, whichever page is open
   const active = driving || a.state === "unable" || a.state === "you" || testing;
-  const sb = $("sbAuto"), short = testing ? `Test ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring" : a.state === "checking" ? "Checking"
+  const sb = $("sbAuto"), short = testing ? `Test ${a.testKind === "home" ? 1 : 2} · ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring" : a.state === "checking" ? "Checking"
     : a.state === "you" ? "You drive" : "Self-driving";
   sb.classList.toggle("hidden", !active);
   sb.classList.toggle("warn", ["boxed", "blind", "unable"].includes(a.state));
   if ($("sbAutoText").textContent !== short) $("sbAutoText").textContent = short;
   const tip = `${testing ? "Test drive" : "Self-driving"}: ${a.note || "on"}`;
   if (sb.title !== tip) { sb.title = tip; sb.setAttribute("aria-label", tip); }
-  const btn = $("autoTestBtn"), label = testing ? `Stop test (${Math.ceil(a.test)} s)` : "Test drive for 10 s";
-  if (btn.textContent !== label) btn.textContent = label;
-  btn.disabled = !testing && !(S.link && S.link.connected && S.armed);
-  btn.title = testing || S.armed ? "" : "Turn motors on first";
-  const last = a.last || a.check || "First a car finds its steering's end stops and centres it, then drives a little forward and back to check which way is forward. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.";
+  document.querySelectorAll("[data-autotest]").forEach((btn) => {
+    const mine = testing && a.testKind === btn.dataset.autotest;
+    const label = mine ? `Stop test (${Math.ceil(a.test)} s)` : btn.dataset.autotest === "home" ? "Test 1: out 5 m and back" : "Test 2: free roam (60 s)";
+    if (btn.textContent !== label) btn.textContent = label;
+    btn.disabled = testing ? !mine : !(S.link && S.link.connected && S.armed);
+  });
+  const last = a.last || a.check || "Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.";
   if ($("autoLast").textContent !== last) $("autoLast").textContent = last;
 }
-$("autoTestBtn").addEventListener("click", () => busy($("autoTestBtn"), async () => {
+document.querySelectorAll("[data-autotest]").forEach((btn) => btn.addEventListener("click", () => busy(btn, async () => {
   const a = (S.link && S.link.auto) || {};
-  const r = await motorApi("/api/auto/test", { action: a.test != null ? "end" : "start" });
+  const r = await motorApi("/api/auto/test", { action: a.test != null ? "end" : "start", kind: btn.dataset.autotest });
   if (!r.ok) $("autoLast").textContent = r.error || "The test didn't start.";
   await pollLink();
-}));
+})));
 // why: what switched the motors off, in a few words ("✕ pressed on the controller"). quiet: the
 // user did it right there (Stop, the slider), so the note under the slider would only repeat it.
 function stopAll(why, quiet) {

@@ -35,8 +35,17 @@ STALL_S = 1.5         # driving, but the wheels haven't moved for this long: sta
 STALL_CMS = 2.0       # cm/s: slower than this is standing still
 TAKEOVER = 0.3        # a stick pushed further than this takes over from the autopilot
 AGAIN_S = 3.0         # hitting something again this soon after a turn: keep turning the same way
-TEST_S = 10.0         # the page's Test drive: self-driving for this long, then it stops by itself ...
-TEST_SPEED = 30       # ... at no more than this % (or Speed, if that's lower)
+TEST_SPEED = 30       # the page's tests drive at no more than this % (or Speed, if that's lower)
+TESTS = {             # ... and stop by themselves after this long at most
+    "home": 120.0,    # Test 1: out at least HOME_OUT_CM, then back to where it started
+    "roam": 60.0,     # Test 2: free roam
+}
+HOME_OUT_CM = 500.0   # Test 1 drives at least this far (by the wheels) before heading back
+HOME_ARRIVE_CM = 20.0  # ... and is back once the map puts it this close to the start
+HOME_NEAR_CM = 60.0   # ... or, once it has been this close, as soon as it gets further away again
+HOME_PASSED_CM = 15.0  # ... by this much (a car can't always turn tightly enough to hit the spot)
+GOAL_GAIN = 1.5       # steering per radian the goal is off to one side
+GOAL_SLOW_CM = 60.0   # nearer the goal than this, it slows down
 MODES = ("off", "sensors")
 BOXED = "Boxed in: too close to turn, and something behind. Drive it out with the sticks, then let go."
 
@@ -59,13 +68,13 @@ def times(n):
 def test_summary(why, test):
     """How a Test drive went, in a sentence for the page."""
     cm = max(0.0, test.get("travel", test["travel0"]) - test["travel0"])
-    if test.get("check"):
-        why = f"{why} {test['check']}"
+    after = f" Before it set off: {test['check'][0].lower()}{test['check'][1:]}" if test.get("check") else ""
     did = [f"{what} {times(test[k])}" for what, k in (("turned", "turns"), ("backed up", "backs"),
                                                        ("was boxed in", "boxed")) if test[k]]
     if not did:
-        return f"{why} It drove {cm:.0f} cm without having to turn."
-    return f"{why} It drove {cm:.0f} cm, " + (" and ".join(did) if len(did) < 3 else f"{did[0]}, {did[1]} and {did[2]}") + "."
+        return f"{why} It drove {cm:.0f} cm without having to turn.{after}"
+    return (f"{why} It drove {cm:.0f} cm, " + (" and ".join(did) if len(did) < 3 else f"{did[0]}, {did[1]} and {did[2]}")
+            + f".{after}")
 
 
 def taking_over(inp):
@@ -121,8 +130,8 @@ class DriveCheck:
     sensors that the controls do what they say: the wheel angles can't tell, since they follow the
     controls' Reverse settings too. It works from wherever the car stands:
       - the range sensor, when something is in reach ahead: forward must bring it closer;
-      - the gyro, from anywhere: with the wheels turned right, forward must turn the car clockwise and
-        back must turn it anticlockwise. That can't tell a reversed drive from reversed steering
+      - the gyro, from anywhere, on a car: with the wheels turned right, forward must turn the car
+        clockwise and back must turn it anticlockwise. That can't tell a reversed drive from reversed steering
         (either flips the turn), but it does show that something is the wrong way round.
     With neither, it says it couldn't confirm, and the car drives on."""
 
@@ -162,7 +171,9 @@ class DriveCheck:
         {"ok", "confirmed", "note", "wheels", "seen"}."""
         if self.since is None:
             self._go("start", now, see)
-            self.gyro = bool(see.get("gyro")) and see.get("heading") is not None
+            # a car's turn flips when it backs up; a tank's doesn't (each side just runs the other way
+            # round), so on a tank the gyro can't tell forward from back, and it drives straight
+            self.gyro = bool(see.get("gyro")) and see.get("heading") is not None and not see.get("tank")
         steer = CHECK_STEER if self.gyro else 0.0
         t = now - self.since
         moved = abs(see.get("travel", 0.0) - self.travel0)
@@ -305,9 +316,19 @@ class Autopilot:
             return -1 if left > right else 1
         return -self.side  # nothing to go by: the other way from last time
 
+    def _towards(self, goal, cruise, slow, see):
+        """Cruising towards a point: goal is (how far it's off to the left, in radians, and cm away)."""
+        err, d = goal
+        self.note = f"Heading back to the start: {d / 100:.1f} m to go."
+        steer = max(-1.0, min(1.0, -err * GOAL_GAIN))  # off to the left: steer left
+        if see.get("tank") and abs(err) > math.radians(60):
+            return 0.0, math.copysign(cruise, steer)  # a tank turns on the spot to face it first
+        return (cruise if d > GOAL_SLOW_CM else slow), steer
+
     def step(self, now, see, conf, brake_conf):
         """One tick. see: {"dist" (cm) or None, "hit", "fresh", "heading" (radians) or None,
-        "travel" (cm), "speed" (cm/s), "tank", "clear_left", "clear_right"}. conf: settings();
+        "travel" (cm), "speed" (cm/s), "tank", "clear_left", "clear_right", "behind" (cm) or None,
+        "goal": (radians off to the left, cm) or None}. conf: settings();
         brake_conf: the obstacle brake's settings. Returns (throttle, steer), each -1..1."""
         if self.since is None:
             self._go("cruise", now, see)
@@ -328,7 +349,9 @@ class Autopilot:
             self._go("cruise", now, see)
 
         # wheels asked to move but standing still (against a wall the sensor missed, or caught on something)
-        on_the_spot = see.get("tank") and self.state == "turn"  # no forward speed, by design
+        goal = see.get("goal")
+        facing_goal = self.state == "cruise" and goal and abs(goal[0]) > math.radians(60)
+        on_the_spot = see.get("tank") and (self.state == "turn" or facing_goal)  # no forward speed, by design
         if self.state in ("cruise", "turn", "back") and not on_the_spot and abs(see.get("speed", 0.0)) < STALL_CMS:
             if self.moving_at is None:
                 self.moving_at = now
@@ -357,6 +380,9 @@ class Autopilot:
                 t = 0.0
             else:
                 self.bumped = False  # driving off forwards: whatever it bumped is behind it now
+                goal = see.get("goal")
+                if goal:
+                    return self._towards(goal, cruise, slow, see)
                 self.note = "Cruising." if not near else f"Cruising: something {dist:.0f} cm ahead."
                 return cruise, 0.0
 

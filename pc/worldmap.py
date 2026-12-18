@@ -402,6 +402,11 @@ class WorldMap:
         with self.lock:
             return self.travel
 
+    def position(self):
+        """Where the robot is on the map, in cm from where the map started: (x, y)."""
+        with self.lock:
+            return self.odo.x, self.odo.y
+
     def heading(self):
         """Which way the robot faces (radians, anticlockwise), and whether a gyro measures it."""
         with self.lock:

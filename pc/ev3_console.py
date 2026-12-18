@@ -575,15 +575,18 @@ class Link:
                 "drops": self.drops,
                 "auto": dict(self.auto_info, last=self.auto_last,
                              check=self.check_res[1]["note"] if self.check_res and self.check_res[0] == self.epoch else None,
-                             test=round(max(0.0, self.auto_test["until"] - time.monotonic()), 1) if self.auto_test else None),
+                             test=round(max(0.0, self.auto_test["until"] - time.monotonic()), 1) if self.auto_test else None,
+                             testKind=self.auto_test["kind"] if self.auto_test else None),
             }
 
-    def test_drive(self, epoch, action="start"):
-        """The page's Test drive: self-driving for TEST_S seconds without holding its button, slower
-        than usual, then it stops by itself. Like the button, it only drives while Motors is on and
-        the page keeps sending (so with the page in front); Stop or a pushed stick ends it."""
+    def test_drive(self, epoch, action="start", kind="roam"):
+        """The page's tests: self-driving without holding its button, slower than usual, stopping by
+        itself (autopilot.TESTS). Test 1 ("home") drives at least HOME_OUT_CM, then back to where it
+        started; Test 2 ("roam") roams. Like the button, they only drive while Motors is on and the
+        page keeps sending (so with the page in front); Stop or a pushed stick ends them."""
         eye, robot = self.world.eye_now()  # the world's lock, before ours
         travel = self.world.travelled()
+        _, gyro = self.world.heading()
         with self.lock:
             if action == "end":
                 if self.auto_test:
@@ -600,12 +603,16 @@ class Link:
                                   brake.facing(robot.get("eyeAngle", 0)))
             if why:
                 return {"ok": False, "error": why}
+            lay = worldmap.layout(m)
+            if kind == "home" and not (gyro or lay["type"] == "tank" or self.cal.steer_ratio() is not None):
+                return {"ok": False, "error": "To find its way back, Test 1 needs to know which way the car faces: "
+                                              "plug in the gyro, or measure the turning circle under Car calibration."}
+            seconds = autopilot.TESTS[kind]
             self.auto.reset()
-            self.auto_test = {"epoch": epoch, "until": time.monotonic() + autopilot.TEST_S, "seconds": autopilot.TEST_S,
-                              "travel0": travel,
-                              "turns": 0, "backs": 0, "boxed": 0, "prev": None}
+            self.auto_test = {"epoch": epoch, "until": time.monotonic() + seconds, "seconds": seconds, "kind": kind,
+                              "travel0": travel, "turns": 0, "backs": 0, "boxed": 0, "prev": None}
             self.auto_last = ""
-        return {"ok": True, "seconds": autopilot.TEST_S}
+        return {"ok": True, "seconds": seconds}
 
     def _end_test(self, why):
         """Lock held."""
@@ -618,6 +625,7 @@ class Link:
         th, gyro = self.world.heading()
         left, right = self.world.clearance()
         behind = self.world.behind()
+        x, y = self.world.position()
         tank = (self.world.lay or {}).get("type") == "tank"
         # a car's heading comes from its steering angle, which is only right once the turning circle is measured
         trust = gyro or tank or self.cal.steer_ratio() is not None
@@ -625,7 +633,7 @@ class Link:
                 "fresh": bool(eye) and now - eye["at"] <= brake.STALE, "heading": th if trust else None,
                 "travel": self.world.travelled(), "speed": self.world.speed, "tank": tank,
                 "clear_left": left, "clear_right": right, "behind": behind,
-                "at": eye["at"] if eye else float("-inf"), "gyro": gyro}
+                "at": eye["at"] if eye else float("-inf"), "gyro": gyro, "x": x, "y": y}
 
     def _drive_check(self, inp, m, see, now, test):
         """After the steering, before self-driving: a little forward and back, to check with the range
@@ -656,6 +664,33 @@ class Link:
             test["travel0"], test["check"] = see["travel"], res["note"]  # count the drive from here
         return None if res["ok"] else self._drive_check(inp, m, see, now, test)
 
+    def _homing(self, test, see):
+        """Test 1: out at least HOME_OUT_CM from where the driving began, then back there, steering
+        by the map. Lock held. Returns what the autopilot should go by, or None once it's back."""
+        x, y = see["x"], see["y"]
+        if "start" not in test:  # the checks are done: it drives from here, so here is home
+            test["start"], test["phase"], test["travel0"] = (x, y), "out", see["travel"]
+        sx, sy = test["start"]
+        away = math.hypot(sx - x, sy - y)
+        test["away"] = away
+        if test["phase"] == "out":
+            if see["travel"] - test["travel0"] < autopilot.HOME_OUT_CM:
+                return see
+            test["phase"], test["closest"] = "home", away
+            test["out"] = see["travel"] - test["travel0"]
+        test["closest"] = min(test["closest"], away)
+        if away <= autopilot.HOME_ARRIVE_CM or (test["closest"] < autopilot.HOME_NEAR_CM
+                                                 and away > test["closest"] + autopilot.HOME_PASSED_CM):
+            near = min(away, test["closest"])
+            self._end_test(f"Test 1 finished: after {test['out'] / 100:.1f} m out, it came back to {near:.0f} cm "
+                           "from where it started, by the map. Measure where it really is to see how far the map is off.")
+            return None
+        if see.get("heading") is None:
+            return see  # it can't tell which way the start is: roam on until the time is up
+        err = math.atan2(sy - y, sx - x) - see["heading"]
+        err = math.atan2(math.sin(err), math.cos(err))
+        return dict(see, goal=(err, away))
+
     def _autopilot(self, inp, see, m, lay, eye, robot, now):
         """Self-driving (pc/autopilot.py): while the page says its button is held, the autopilot's
         throttle and steering stand in for the sticks, before the mapping and the brake. Lock held."""
@@ -665,7 +700,9 @@ class Link:
             if not self.armed or test["epoch"] != self.epoch or inp is None or inp.get("stop"):
                 self._end_test("Test stopped: the page stopped sending. Keep it in front while the test runs.")
             elif now >= test["until"]:
-                self._end_test("Test finished.")
+                self._end_test("Test 2 finished." if test["kind"] == "roam" else
+                               f"Test 1 ran out of time {test.get('away', 0) / 100:.1f} m from where it started"
+                               + (", on its way back." if test.get("phase") == "home" else ", still on its way out."))
             elif autopilot.taking_over(inp):
                 self._end_test("Test stopped: you took over.")
             elif see is not None:
@@ -703,6 +740,11 @@ class Link:
         if checking is not None:
             return checking
         test = self.auto_test  # a failed check ends the test
+        if test and test["kind"] == "home":
+            see = self._homing(test, see)
+            if see is None:  # back: the test is over
+                self.auto_info = {"state": "ready", "note": "", "held": False}
+                return inp
         thr, steer = self.auto.step(now, see, conf, brake.settings(m.get("brake")))
         self.auto_info = {"state": self.auto.state, "note": self.auto.note, "held": True}
         if test and self.auto.state != test["prev"]:
@@ -1626,10 +1668,10 @@ class Handler(BaseHTTPRequestHandler):
             ok = all([drive.send_line(x, epoch) for x in lines])
             self._json({"ok": ok, "error": None if ok else "Turn motors on first.", "ports": [x.split()[1] for x in lines]})
         elif self.path == "/api/auto/test":
-            action = b.get("action", "start")
-            if action not in ("start", "end"):
+            action, kind = b.get("action", "start"), b.get("kind", "roam")
+            if action not in ("start", "end") or kind not in autopilot.TESTS:
                 return self._json({"ok": False, "error": "unknown action"})
-            self._json(drive.test_drive(epoch, action))
+            self._json(drive.test_drive(epoch, action, kind))
         elif self.path == "/api/stop":
             why = b.get("why")
             why = why.strip()[:120] if isinstance(why, str) and why.strip() else "a console page was closed or reloaded"

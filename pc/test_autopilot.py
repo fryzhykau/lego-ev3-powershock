@@ -139,6 +139,28 @@ class PlanTest(unittest.TestCase):
             a.step(now, see(dist=BRAKE["stop"] + 2, tank=True, speed=0.0), CONF, BRAKE)
         self.assertEqual(a.state, "turn")
 
+    def test_cruising_towards_a_goal_steers_to_it(self):
+        a = ap.Autopilot()
+        thr, steer = a.step(0.0, dict(see(), goal=(math.radians(30), 200.0)), CONF, BRAKE)  # off to the left
+        self.assertEqual(thr, 0.4)
+        self.assertLess(steer, 0)
+        thr, steer = a.step(0.1, dict(see(), goal=(math.radians(-5), 40.0)), CONF, BRAKE)  # nearly there, a bit right
+        self.assertLess(thr, 0.4)
+        self.assertGreater(steer, 0)
+        self.assertIn("back to the start", a.note)
+        # something in the way still comes first
+        a.step(0.2, dict(see(dist=TURN_AT - 5), goal=(0.0, 200.0)), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+
+    def test_a_tank_faces_the_goal_on_the_spot(self):
+        a = ap.Autopilot()
+        thr, steer = a.step(0.0, dict(see(tank=True, speed=0.0), goal=(math.radians(120), 200.0)), CONF, BRAKE)
+        self.assertEqual(thr, 0.0)
+        self.assertLess(steer, 0)
+        for now in (1.0, 2.0, 3.0):  # turning on the spot isn't a stall
+            a.step(now, dict(see(tank=True, speed=0.0), goal=(math.radians(100), 200.0)), CONF, BRAKE)
+        self.assertEqual(a.state, "cruise")
+
     def test_no_fresh_reading_waits(self):
         a = ap.Autopilot()
         a.step(0.0, see(), CONF, BRAKE)
@@ -241,6 +263,13 @@ class DriveCheckTest(unittest.TestCase):
         self.assertIn("gyro saw it turn the right way", res["note"])
         self.assertTrue(car.steered)
         self.assertAlmostEqual(car.th, 0.0, delta=3)  # back the way it was facing
+
+    def test_a_tank_drives_the_check_straight_even_with_a_gyro(self):
+        car = PretendCar(gyro=True)
+        car.see = lambda now, f=car.see: dict(f(now), tank=True)
+        res = car.run(ap.DriveCheck())
+        self.assertFalse(car.steered)  # turning a tank either way says nothing about forward
+        self.assertTrue(res["confirmed"], res)  # the range sensor does
 
     def test_the_gyro_catches_a_reversed_drive_with_nothing_in_reach(self):
         res = PretendCar(wall=300, gyro=True, reverse=True).run(ap.DriveCheck())
@@ -475,14 +504,14 @@ class PracticeCarTest(unittest.TestCase):
         self.assertIsNotNone(self.link.status()["auto"]["test"])
         self.hold(2.0, self.still)
         last = self.link.status()["auto"]["last"]
-        self.assertTrue(last.startswith("Test finished."), last)
+        self.assertTrue(last.startswith("Test 2 finished."), last)
 
-    def short_test(self, seconds=2.0):
-        keep, ap.TEST_S = ap.TEST_S, seconds
+    def short_test(self, seconds=2.0, kind="roam"):
+        keep, ap.TESTS = ap.TESTS, dict(ap.TESTS, **{kind: seconds})
         try:
-            return self.link.test_drive(self.epoch)
+            return self.link.test_drive(self.epoch, kind=kind)
         finally:
-            ap.TEST_S = keep
+            ap.TESTS = keep
 
     def test_test_drive_runs_for_a_while_then_stops_by_itself(self):
         self.link.set_mapping(mapping.validate(dict(mapping.CAR, auto={"mode": "off"})))  # the button is the choice
@@ -494,9 +523,41 @@ class PracticeCarTest(unittest.TestCase):
         self.hold(1.5, self.still)
         st = self.link.status()["auto"]
         self.assertIsNone(st["test"])
-        self.assertTrue(st["last"].startswith("Test finished. It drove "), st["last"])
+        self.assertTrue(st["last"].startswith("Test 2 finished. It drove "), st["last"])
         self.hold(0.6, self.still)
         self.assertLess(abs(self.link.world.speed), 1)
+
+    def test_test_1_goes_out_and_comes_back(self):
+        keep = ap.HOME_OUT_CM, ap.TEST_SPEED
+        # a short way out, faster than on a real car: the practice room is small and the tests should be quick
+        ap.HOME_OUT_CM, ap.TEST_SPEED = 100.0, 80
+        self.link.set_mapping(mapping.validate(dict(mapping.CAR, auto={"mode": "sensors", "speed": 80})))
+        try:
+            self.link.stop(self.epoch)
+            self.arm()  # the whole thing: steering, the drive check, then out and back
+            start = self.fake.pose
+            self.assertTrue(self.short_test(50.0, kind="home")["ok"])
+            far = []
+            t = time.monotonic()
+            while time.monotonic() - t < 55 and self.link.status()["auto"]["test"] is not None:
+                self.hold(0.2, self.still)
+                x, y, _ = self.fake.pose
+                far.append(math.hypot(x - start[0], y - start[1]))
+        finally:
+            ap.HOME_OUT_CM, ap.TEST_SPEED = keep
+        last = self.link.status()["auto"]["last"]
+        self.assertTrue(last.startswith("Test 1 finished: after 1.0 m out, it came back to"), last)
+        self.assertGreater(max(far), 40, "it hardly went anywhere")
+        x, y, _ = self.fake.pose
+        self.assertLess(math.hypot(x - start[0], y - start[1]), 45, last)  # really back, not just by the map
+
+    def test_test_1_needs_a_heading_it_can_trust(self):
+        self.link.world.heading = lambda: (0.0, False)  # no gyro, and the turning circle not measured
+        self.link.cal.steer_ratio = lambda: None
+        r = self.link.test_drive(self.epoch, kind="home")
+        self.assertFalse(r["ok"])
+        self.assertIn("which way the car faces", r["error"])
+        self.assertTrue(self.link.test_drive(self.epoch, kind="roam")["ok"])  # roaming doesn't need it
 
     def test_test_drive_is_slower(self):
         self.assertTrue(self.short_test(3.0)["ok"])
