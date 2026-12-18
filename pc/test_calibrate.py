@@ -82,6 +82,16 @@ class SteerTest(unittest.TestCase):
         self.assertEqual(len([x for x in motor.lines if " rotate " in x]), 3)
         self.assertLessEqual(abs(motor.lo + motor.hi) / 2, cb.CENTRE_DEG)  # centre is near 0 now
 
+    def test_a_centre_a_few_degrees_off_is_close_enough(self):
+        """On the real car, with flat batteries, the steering stopped 4° from the centre after 3 tries:
+        on a rack that's about 1° at the wheels, not worth failing for."""
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-100.0, hi=100.0)
+        motor.short = [20, 8, 4]
+        r = cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertLessEqual(cb.CENTRE_DEG, abs(r["off"]))
+        self.assertLessEqual(abs(r["off"]), cb.CENTRE_OK)
+
     def test_steering_that_wont_reach_the_centre_isnt_set(self):
         cal, clock = fresh(), Clock()
         motor = SteeringMotor(clock, lo=-100.0, hi=100.0)

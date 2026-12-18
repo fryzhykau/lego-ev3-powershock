@@ -28,6 +28,7 @@ SIDE_LIMIT_S = 6.0    # s: give up on one side after this (no end stop?)
 MARGIN = 4            # degrees kept clear of each end stop
 CENTRE_DEG = 3        # the steering counts as centred within this many degrees ...
 CENTRE_TRIES = 3      # ... turning towards it up to this many times (on the floor one turn can stop short)
+CENTRE_OK = 6         # ... and still close enough after that: on a rack, 6 motor degrees are about 1.5 at the wheels
 TURN_SPEED = 25       # % drive speed while measuring the turning circle
 TURN_STEER_FIRST = 0.8  # s: the wheels turn to full lock before the car moves
 KEEP = 0.6            # s: the page must keep asking, or the turning drive stops
@@ -185,13 +186,14 @@ class Calibration:
                 last = a
             sleep(0.3)
         off = self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre
-        if abs(off) > CENTRE_DEG:
+        if abs(off) > CENTRE_OK:
             raise RuntimeError(f"The steering stopped {abs(off):.0f}° from the centre after {CENTRE_TRIES} tries, "
                                "so it wasn't set. Check that nothing stops it turning, then try again.")
         if self.abort.is_set() or not send(f"M {port} zero 0 50"):
             raise RuntimeError("Steering calibration was interrupted.")
         each = span / 2
-        result = {"port": port, "eachWay": round(each, 1), "range": max(5, int(each - MARGIN)), "at": time.time()}
+        result = {"port": port, "eachWay": round(each, 1), "range": max(5, int(each - MARGIN)), "at": time.time(),
+                  "off": round(off, 1)}
         with self.lock:
             self.data["steer"] = result
         self.save()
