@@ -1431,6 +1431,7 @@
           <button class="btn" data-autotest="roam" title="Drives by itself for a minute, steering clear of what it finds">Test 2: free roam (60 s)</button>
           <span class="muted" id="autoLast" aria-live="polite">Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.</span>
         </div>
+        <p class="help" id="recNow"></p>
       </div>
       <div class="card" style="margin-top:16px" id="calCard">
         <div class="card-head"><h2>Car calibration</h2><span class="muted">What the car can really do. Repeat any time, for example after rebuilding the steering.</span></div>
@@ -2408,6 +2409,8 @@ function drawControls(force) {
     $("autoSet").innerHTML = `
       <label class="field"><span>Drives by</span>${sel("auto.mode", au.mode, [["off", "Off"], ["sensors", "Range sensor only"]])}</label>
       <label class="field"><span>Speed</span>${range("auto.speed", au.speed, 15, 80, 5, "%")}</label>
+      <label class="field"><span>Floor</span>${sel("auto.floor", au.floor || "unknown", [["unknown", "Not said"], ["hardwood", "Hardwood"], ["tiles", "Tiles"], ["carpet", "Carpet"], ["rug", "Rug"], ["other", "Something else"]])}</label>
+      <label class="toggle"><input type="checkbox" data-k="auto.record" ${au.record !== false ? "checked" : ""}><span class="track"></span><span>Record drives</span></label>
       <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. Once each time Motors comes on, a car first finds its steering's end stops and centres it, and then drives a little forward and back, to check with the range sensor that forward is forward. Then it goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
   }
   // live output on each card
@@ -3452,6 +3455,12 @@ function drawAuto() {
     if (btn.textContent !== label) btn.textContent = label;
     btn.disabled = testing ? !mine : !(S.link && S.link.connected && S.armed);
   });
+  const rec = S.link && S.link.connected ? S.link.recording : undefined, mb = (b) => (b / 1048576).toFixed(b < 10485760 ? 1 : 0);
+  const recText = rec === undefined ? "" : rec === null ? "Drives aren't recorded in Practice: there's nothing to learn from a pretend floor."
+    : rec.error ? rec.error
+    : rec.now ? `Recording this drive (${rec.lines} lines${rec.dropped ? `, ${rec.dropped} dropped` : ""}). Recordings stay on this laptop, in pc/drives/.`
+    : `${rec.files} drive${rec.files === 1 ? "" : "s"} recorded, ${mb(rec.bytes)} MB, in pc/drives/ on this laptop. ` + (currentMapping()?.auto?.record === false ? "Recording is off." : "The next one starts with Motors on.");
+  if ($("recNow").textContent !== recText) $("recNow").textContent = recText;
   const last = a.last || a.check || "Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.";
   if ($("autoLast").textContent !== last) $("autoLast").textContent = last;
 }

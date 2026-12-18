@@ -34,6 +34,7 @@ import version  # noqa: E402
 import worldmap  # noqa: E402
 import brake  # noqa: E402
 import autopilot  # noqa: E402
+import recorder  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -145,6 +146,7 @@ class Link:
         self.check = None      # the drive check (forward and back) while it runs, and the Motors-on it's for
         self.check_epoch = None
         self.check_res = None  # (epoch, result) of the last drive check
+        self.rec = None        # drive recordings (recorder.Recorder): only the real brick's, set up by main()
         self.steer_found = None  # the Motors-on (epoch) in which the steering's end stops were last found
         self.steer_tried = None  # ... and in which that was last tried
         self.need_centre = True  # the steering's centre may be wherever it pointed when the program started
@@ -170,9 +172,48 @@ class Link:
             # Centre the steering by itself only once it has been calibrated by hand: that run showed
             # the steering has end stops to feel for.
             centre = self.need_centre and bool(self.cal.data.get("steer")) and not self.cal_port and not self.turn_job
+        self._rec_start(epoch)
         if centre:
             self.calibrate_steer(epoch, auto=True)
         return {"ok": True, "epoch": epoch}
+
+    def _rec_start(self, epoch):
+        """Motors on: a new drive recording, if they're kept. Call without our lock."""
+        if not self.rec:
+            return
+        robot = dict(self.world.robot)  # the world's lock isn't needed for a copy of a dict it replaces whole
+        with self.lock:
+            if not self.armed or epoch != self.epoch:
+                return
+            m = copy.deepcopy(self.mapper.mapping)
+            brick_version = self.brick_version
+            cal = {k: copy.deepcopy(self.cal.data.get(k)) for k in ("steer", "turn")}
+        auto = autopilot.settings(m.get("auto"))
+        if auto["record"]:
+            self.rec.start({"version": version.__version__, "brickVersion": brick_version, "floor": auto["floor"],
+                            "controls": m, "robot": robot, "calibration": cal})
+
+    def _rec_tick(self, t):
+        """One status line from the brick, with what it was told and what the map and self-driving
+        made of it. Call without our lock (it takes the world's, then ours)."""
+        if not self.rec or not self.rec.name:
+            return
+        x, y = self.world.position()
+        th, _ = self.world.heading()
+        eye, _ = self.world.eye_now()
+        with self.lock:
+            inp, out = self.inp or {}, dict(self.out)
+            line = {"kind": "tick",
+                    "in": {k: inp.get(k) for k in ("lx", "ly", "rx", "ry", "l2", "r2", "hand", "auto")},
+                    "out": out, "motors": t.get("motors"), "sensors": t.get("sensors"), "quiet": t.get("quiet"),
+                    "battery": t.get("battery"), "wifi": t.get("wifi"), "holding": self.holding,
+                    "map": {"x": round(x, 1), "y": round(y, 1), "th": round(math.degrees(th), 1),
+                            "speed": round(self.world.speed, 1), "travel": round(self.world.travel, 1)},
+                    "eye": eye and {k: eye.get(k) for k in ("dist", "hit", "kind")},
+                    "brake": dict(self.brake.state),
+                    "auto": {"state": self.auto_info.get("state"), "note": self.auto_info.get("note"),
+                             "test": self.auto_test["kind"] if self.auto_test else None}}
+        self.rec.line(line)
 
     def set_input(self, inp, epoch):
         with self.lock:
@@ -191,6 +232,8 @@ class Link:
         self.cal.abort.set()
         if self.auto_test:
             self._end_test("Test stopped: the motors went off.")
+        if self.rec:
+            self.rec.stop(self.stop_why or "Motors off")
         if self.turn_job:
             self.turn_job = None
             self.cal.set_job(what="turn", state="stopped", note="Stopped.")
@@ -339,10 +382,14 @@ class Link:
                     m2["name"] = "custom"
                     m2 = mapping.validate(m2)
                     self.save_mapping(m2)
+                if self.rec:
+                    self.rec.event("steering", ok=True, **r)
                 self.cal.set_job(what="steer", state="done", auto=auto,
                                  note=f"The steering turns {r['eachWay']}° each way. Centre is set, and the steering now "
                                       f"turns up to {r['range']}°, {calibrate.MARGIN}° short of the stops.")
             except (RuntimeError, OSError) as e:
+                if self.rec:
+                    self.rec.event("steering", ok=False, note=str(e))
                 self.cal.set_job(what="steer", state="stopped" if self.cal.abort.is_set() else "failed", auto=auto,
                                  note=str(e))
             finally:
@@ -477,6 +524,7 @@ class Link:
                         self.spin = spin(self.spin_from, self.spin, t, self.telemetry_at)
                         m = self.mapper.mapping
                     self.world.feed(t, m)
+                    self._rec_tick(t)
                     self._fit(t, time.monotonic())
         with self.lock:
             if self.sock is not s:
@@ -573,6 +621,7 @@ class Link:
                 "directErr": (self.telemetry or {}).get("directErr") if self._direct() else None,
                 "holds": self.holds,
                 "drops": self.drops,
+                "recording": self.rec.status() if self.rec else None,
                 "auto": dict(self.auto_info, last=self.auto_last,
                              check=self.check_res[1]["note"] if self.check_res and self.check_res[0] == self.epoch else None,
                              test=round(max(0.0, self.auto_test["until"] - time.monotonic()), 1) if self.auto_test else None,
@@ -612,11 +661,15 @@ class Link:
             self.auto_test = {"epoch": epoch, "until": time.monotonic() + seconds, "seconds": seconds, "kind": kind,
                               "travel0": travel, "turns": 0, "backs": 0, "boxed": 0, "prev": None}
             self.auto_last = ""
+            if self.rec:
+                self.rec.event("test-start", test=kind)
         return {"ok": True, "seconds": seconds}
 
     def _end_test(self, why):
         """Lock held."""
         self.auto_last = autopilot.test_summary(why, self.auto_test)
+        if self.rec:
+            self.rec.event("test-end", test=self.auto_test["kind"], summary=self.auto_last)
         self.auto_test = None
         self.auto.reset()
 
@@ -660,6 +713,8 @@ class Link:
             return autopilot.as_input(inp, m, thr, steer)
         self.check = None
         self.check_res = (self.epoch, res)
+        if self.rec:
+            self.rec.event("drive-check", **res)
         if test and res["ok"]:
             test["travel0"], test["check"] = see["travel"], res["note"]  # count the drive from here
         return None if res["ok"] else self._drive_check(inp, m, see, now, test)
@@ -1833,6 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    link.rec = recorder.Recorder()  # drives with the real brick are recorded (Practice's aren't: nothing to learn)
     srv = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), Handler)
     srv.daemon_threads = True
     url = f"http://127.0.0.1:{HTTP_PORT}/"

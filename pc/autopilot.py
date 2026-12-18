@@ -47,13 +47,15 @@ HOME_PASSED_CM = 15.0  # ... by this much (a car can't always turn tightly enoug
 GOAL_GAIN = 1.5       # steering per radian the goal is off to one side
 GOAL_SLOW_CM = 60.0   # nearer the goal than this, it slows down
 MODES = ("off", "sensors")
+FLOORS = ("unknown", "hardwood", "tiles", "carpet", "rug", "other")  # what it drives on, for the drive recordings
 BOXED = "Boxed in: too close to turn, and something behind. Drive it out with the sticks, then let go."
 
 
 def settings(d):
     """Checked self-driving settings, kept with the controls."""
     d = d if isinstance(d, dict) else {}
-    out = {"mode": d.get("mode") if d.get("mode") in MODES else "off", "speed": CRUISE}
+    out = {"mode": d.get("mode") if d.get("mode") in MODES else "off", "speed": CRUISE,
+           "record": d.get("record") is not False, "floor": d.get("floor") if d.get("floor") in FLOORS else "unknown"}
     try:
         out["speed"] = int(max(15, min(80, float(d.get("speed", CRUISE)))))
     except (TypeError, ValueError, OverflowError):

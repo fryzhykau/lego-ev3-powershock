@@ -33,4 +33,7 @@ pc/camera.json
 # Object recognition model (python pc/tools/get_model.py); large binary with its own licence
 pc/models/
 pc/vision.json
+
+# Your own drive recordings (saved by the console while Motors is on), to learn from
+pc/drives/
 pc/calibration.json

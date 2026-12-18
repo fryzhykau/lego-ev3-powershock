@@ -333,8 +333,11 @@ class InputTest(unittest.TestCase):
         self.assertEqual(ap.test_summary("X.", t), "X. It drove 84 cm without having to turn.")
 
     def test_settings(self):
-        self.assertEqual(ap.settings(None), {"mode": "off", "speed": ap.CRUISE})
-        self.assertEqual(ap.settings({"mode": "fly", "speed": 500}), {"mode": "off", "speed": 80})
+        self.assertEqual(ap.settings(None), {"mode": "off", "speed": ap.CRUISE, "record": True, "floor": "unknown"})
+        self.assertEqual(ap.settings({"mode": "fly", "speed": 500, "record": "no", "floor": "lava"}),
+                         {"mode": "off", "speed": 80, "record": True, "floor": "unknown"})
+        self.assertFalse(ap.settings({"record": False})["record"])
+        self.assertEqual(ap.settings({"floor": "carpet"})["floor"], "carpet")
         self.assertEqual(ap.settings({"mode": "sensors", "speed": "x"})["speed"], ap.CRUISE)
 
     def test_what_it_needs(self):
