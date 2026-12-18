@@ -13,9 +13,16 @@ CONF = ap.settings({"mode": "sensors", "speed": 40})
 TURN_AT = BRAKE["slow"] + ap.TURN_EXTRA
 
 
-def see(dist=None, fresh=True, heading=0.0, travel=0.0, speed=10.0, tank=False, left=None, right=None):
+def see(dist=None, fresh=True, heading=0.0, travel=0.0, speed=10.0, tank=False, left=None, right=None, behind=None):
     return {"dist": dist, "hit": dist is not None, "fresh": fresh, "heading": heading, "travel": travel,
-            "speed": speed, "tank": tank, "clear_left": left, "clear_right": right}
+            "speed": speed, "tank": tank, "clear_left": left, "clear_right": right, "behind": behind}
+
+
+def blocked_while_turning(a, **kw):
+    """Cruise, meet something, then get too close to turn (a car): returns the last step's output."""
+    a.step(0.0, see(), CONF, BRAKE)
+    a.step(0.1, see(dist=TURN_AT - 5, left=0, right=9), CONF, BRAKE)
+    return a.step(0.3, see(dist=BRAKE["stop"] + 2, travel=100, **kw), CONF, BRAKE)
 
 
 class PlanTest(unittest.TestCase):
@@ -73,6 +80,52 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(a.state, "back")
         a.step(0.2 + ap.BACK_MAX_S + 0.01, see(dist=BRAKE["stop"]), CONF, BRAKE)
         self.assertEqual(a.state, "turn")
+
+    def test_backs_up_only_as_far_as_the_map_shows_room(self):
+        a = ap.Autopilot()
+        blocked_while_turning(a, behind=ap.BACK_SPARE + 15)
+        self.assertEqual(a.state, "back")
+        a.step(0.5, see(dist=BRAKE["stop"] + 4, travel=108, behind=ap.BACK_SPARE + 7), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        thr, steer = a.step(0.7, see(dist=BRAKE["stop"] + 6, travel=115, behind=ap.BACK_SPARE), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")  # 15 cm back, not BACK_CM: the map showed something there
+        self.assertEqual((thr > 0, steer), (True, 1.0))
+        self.assertIn("map", a.note)
+
+    def test_a_car_with_no_room_behind_waits_instead_of_reversing_into_it(self):
+        a = ap.Autopilot()
+        self.assertEqual(blocked_while_turning(a, behind=ap.BACK_SPARE + 2), (0.0, 0.0))
+        self.assertEqual(a.state, "boxed")
+        self.assertEqual(a.step(1.0, see(dist=BRAKE["stop"] + 2, behind=ap.BACK_SPARE + 2), CONF, BRAKE), (0.0, 0.0))
+        self.assertIn("Boxed in", a.note)
+        # whatever was ahead moved away
+        self.assertEqual(a.step(2.0, see(dist=None, behind=ap.BACK_SPARE + 2), CONF, BRAKE), (0.4, 0.0))
+        self.assertEqual(a.state, "cruise")
+
+    def test_a_stall_while_backing_up_means_something_unseen_behind(self):
+        a = ap.Autopilot()
+        blocked_while_turning(a)
+        self.assertEqual(a.state, "back")
+        a.step(0.5, see(dist=BRAKE["stop"] + 10, travel=100, speed=0.0), CONF, BRAKE)
+        thr, _ = a.step(0.5 + ap.STALL_S + 0.05, see(dist=BRAKE["stop"] + 10, travel=100, speed=0.0), CONF, BRAKE)
+        self.assertEqual((a.state, thr > 0), ("turn", True))  # forwards again, turning
+        # still too close to turn, and the map shows nothing behind, but it bumped into something there
+        self.assertEqual(a.step(2.5, see(dist=BRAKE["stop"] + 2), CONF, BRAKE), (0.0, 0.0))
+        self.assertEqual(a.state, "boxed")
+        a.step(3.0, see(), CONF, BRAKE)  # clear ahead: drives off, and may back up again later
+        self.assertEqual(a.state, "cruise")
+        self.assertFalse(a.bumped)
+
+    def test_a_tank_with_no_room_behind_keeps_turning_the_other_way(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(tank=True), CONF, BRAKE)
+        a.step(0.1, see(dist=BRAKE["stop"] + 2, tank=True, left=0, right=5), CONF, BRAKE)
+        self.assertEqual(a.side, 1)
+        thr, steer = a.step(0.1 + ap.TURN_MAX_S + 0.05, see(dist=BRAKE["stop"] + 2, tank=True, behind=ap.BACK_SPARE),
+                            CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        self.assertEqual(thr, 0.0)
+        self.assertLess(steer, 0)  # turning on the spot the other way, instead of backing up
 
     def test_a_tank_turns_on_the_spot_and_never_backs_up_for_room(self):
         a = ap.Autopilot()

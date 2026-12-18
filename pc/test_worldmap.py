@@ -152,6 +152,18 @@ class WorldMapTest(unittest.TestCase):
         self.assertTrue(any(i == round(41 / 4) and j == 0 for i, j, _ in snap["cells"]), snap["cells"])
         self.assertEqual(snap["eye"]["hit"], True)
 
+    def test_what_it_saw_ahead_is_behind_it_once_it_turns_round(self):
+        for _ in range(3):
+            self.m.feed(self.tel(0, 0, ir=50), mapping.TANK)  # something about 41 cm ahead of the axle
+        self.assertIsNone(self.m.behind())  # nothing seen behind
+        self.m.odo.th = math.pi  # turned round on the spot
+        self.assertAlmostEqual(self.m.behind(), 41, delta=4)
+        self.assertIsNone(self.m.behind(reach=30))  # further than it looks
+        self.m.odo.th = math.pi / 2  # facing left: it's off to the right, not behind
+        self.assertIsNone(self.m.behind())
+        self.m.odo.th, self.m.odo.y = math.pi, 6.0  # a little to one side: still within the wheels' strip
+        self.assertIsNotNone(self.m.behind())
+
     def test_old_readings_are_not_shown_as_current(self):
         self.m.feed(self.tel(0, 0, ir=50), mapping.TANK)
         self.assertTrue(self.m.snapshot()["live"])

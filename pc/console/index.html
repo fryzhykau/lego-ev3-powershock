@@ -3423,7 +3423,7 @@ function drawAuto() {
   const now = !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
     : a.note || "";
   if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
-  const driving = ["cruise", "turn", "back", "blind"].includes(a.state);
+  const driving = ["cruise", "turn", "back", "boxed", "blind"].includes(a.state);
   $("autoNow").classList.toggle("autogo", driving);
   if (driving) setHTML($("camHud"), `<b>●</b> Self-driving · ${esc(a.note || "")} · let go of ${key} to stop`);
 }

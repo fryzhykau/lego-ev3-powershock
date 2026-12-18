@@ -545,13 +545,14 @@ class Link:
         """What the autopilot goes by, from the map. Takes the world's lock: call without ours."""
         th, gyro = self.world.heading()
         left, right = self.world.clearance()
+        behind = self.world.behind()
         tank = (self.world.lay or {}).get("type") == "tank"
         # a car's heading comes from its steering angle, which is only right once the turning circle is measured
         trust = gyro or tank or self.cal.steer_ratio() is not None
         return {"dist": eye["dist"] if eye else None, "hit": bool(eye and eye["hit"]),
                 "fresh": bool(eye) and now - eye["at"] <= brake.STALE, "heading": th if trust else None,
                 "travel": self.world.travelled(), "speed": self.world.speed, "tank": tank,
-                "clear_left": left, "clear_right": right}
+                "clear_left": left, "clear_right": right, "behind": behind}
 
     def _autopilot(self, inp, see, m, lay, eye, robot, now):
         """Self-driving (pc/autopilot.py): while the page says its button is held, the autopilot's

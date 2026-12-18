@@ -78,6 +78,7 @@ CAM_FRESH = 1.5     # s: an older camera view isn't shown or used
 CAREFUL = ("person", "cat", "dog", "bird")  # things the brake gives more room to
 CAREFUL_NEAR = 150.0  # cm
 CLEAR_REACH = 80.0  # cm: how far to each side clearance() looks
+BEHIND_REACH = 50.0  # cm: how far back behind() looks
 FIT_BIN = 5.0       # cm: one placement sample is kept per this much distance
 FIT_KEEP = 20       # most placement samples kept
 
@@ -426,6 +427,26 @@ class WorldMap:
                         score += -3 if v > SHOW else 1 if v < -SHOW else 0
                 out.append(score)
             return out[0], out[1]
+
+    def behind(self, reach=BEHIND_REACH):
+        """How far behind the driven axle the map shows something, in cm, within `reach`, or None.
+        The sensors only look ahead, but whatever they saw before the robot turned is still on the
+        map, so backing up needn't be completely blind. Looks along a strip as wide as the wheels
+        (plus a little); cells never seen count as free, since there's nothing better to go by."""
+        with self.lock:
+            o, g = self.odo, self.grid
+            half = self.robot["track"] / 20 + 3
+            c, s = math.cos(o.th), math.sin(o.th)
+            step = g.cell / 2
+            for n in range(int(g.cell / step), int(reach / step) + 1):  # from one cell back: not under the robot
+                r = n * step
+                w = -half
+                while w <= half:
+                    ij = g.index(o.x - r * c - w * s, o.y - r * s + w * c)
+                    if ij is not None and g.lo[ij[0] * g.size + ij[1]] > SHOW:
+                        return r
+                    w += step
+            return None
 
     def eye_now(self):
         """The latest range reading for the brake, with the robot's measured speed, and the robot's settings."""

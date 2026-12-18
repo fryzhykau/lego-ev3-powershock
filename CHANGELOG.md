@@ -18,7 +18,7 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
-- **Self-driving with the range sensor:** on the Driving page, set **Self-driving** to **Range sensor only**, turn Motors on and hold **L1** (**G** on the keyboard): the robot drives ahead slowly, turns towards the clearer side (from the map) when its infrared or ultrasonic sensor sees something, and backs up a little when it's boxed in or stalled. Let go and it stops; push a stick and you drive. It runs on the laptop, so no brick upload is needed. Driving with the camera comes later.
+- **Self-driving with the range sensor:** on the Driving page, set **Self-driving** to **Range sensor only**, turn Motors on and hold **L1** (**G** on the keyboard): the robot drives ahead slowly, turns towards the clearer side (from the map) when its infrared or ultrasonic sensor sees something, and backs up a little when it's boxed in or stalled. The sensors only look ahead, but the map remembers what they saw before the car turned, so it backs up only as far as the map shows room. If the wheels stall while backing, it takes that as something unseen behind and stops backing; with no room either way, a car waits and says so. Let go and it stops; push a stick and you drive. It runs on the laptop, so no brick upload is needed. Driving with the camera comes later.
 - **Free roll:** a new **Letting go: Free roll** switch on each drive and speed port, next to Smoothing (off by default).
   - With the stick at the centre, the motors go slack and the car rolls on, instead of being slowed down to a stop.
   - Pushing the stick the other way while it rolls brakes, and the further you push, the harder it brakes: fully back stops it from full speed in about 0.4 s.

@@ -10,7 +10,11 @@ One infrared or ultrasonic sensor sees a narrow line straight ahead, so the plan
   - turn:   something is near, so steer to the clearer side (the map remembers where things
             were seen) until it has turned a good way and the way ahead is clear;
   - back:   blocked while turning, or the wheels stalled: back up a little with the wheels turned
-            the other way (a three-point turn), then turn again;
+            the other way (a three-point turn), then turn again. The sensors only look ahead, but
+            the map remembers what they saw before the car turned, so it backs up only as far as
+            the map shows room, and stops if the wheels stall (it bumped into something unseen);
+  - boxed:  a car too close to turn, with no room behind either: wait for the way ahead to clear,
+            or for someone to drive it out;
   - blind:  no fresh reading: wait.
 A stick pushed while it drives hands control back at once, for as long as the stick is held.
 """
@@ -25,11 +29,14 @@ TURN_MIN_S = 1.2      # ... or for this long, when the heading can't be trusted 
 TURN_MAX_S = 4.0      # a turn that takes longer than this is stuck: back up
 BACK_CM = 25.0        # back up this far (the sensor looks ahead, so backing up is blind: keep it short) ...
 BACK_MAX_S = 2.5      # ... or for this long at most
+BACK_SPARE = 12.0     # cm: stop this far short of anything the map shows behind (the tail behind the axle, map slack)
+BACK_MIN = 5.0        # cm: less room than this behind isn't worth backing into
 STALL_S = 1.5         # driving, but the wheels haven't moved for this long: stalled
 STALL_CMS = 2.0       # cm/s: slower than this is standing still
 TAKEOVER = 0.3        # a stick pushed further than this takes over from the autopilot
 AGAIN_S = 3.0         # hitting something again this soon after a turn: keep turning the same way
 MODES = ("off", "sensors")
+BOXED = "Boxed in: too close to turn, and something behind. Drive it out with the sticks, then let go."
 
 
 def settings(d):
@@ -89,11 +96,29 @@ class Autopilot:
         self.heading0 = None    # heading when the turn or back-up began
         self.travel0 = 0.0      # cm driven when backing up began
         self.moving_at = None   # when the wheels last moved while it asked them to
+        self.bumped = False     # backing up stalled: something unseen is behind, until it drives off again
         self.note = ""
 
     def _go(self, state, now, see):
         self.state, self.since = state, now
         self.heading0, self.travel0 = see.get("heading"), see.get("travel", 0.0)
+
+    def _room(self, see):
+        """cm it may back up, going by the map (inf when the map shows nothing behind)."""
+        if self.bumped:
+            return 0.0
+        behind = see.get("behind")
+        return float("inf") if behind is None else behind - BACK_SPARE
+
+    def _back(self, now, see):
+        """Back up to make room, if there is room behind: else a tank turns on the spot, and a car waits."""
+        if self._room(see) >= BACK_MIN:
+            self._go("back", now, see)
+        elif see.get("tank"):
+            self._go("turn", now, see)
+            self.side = -self.side
+        else:
+            self._go("boxed", now, see)
 
     def _pick_side(self, now, see):
         if self.turned_at is not None and now - self.turned_at < AGAIN_S:
@@ -127,15 +152,26 @@ class Autopilot:
 
         # wheels asked to move but standing still (against a wall the sensor missed, or caught on something)
         on_the_spot = see.get("tank") and self.state == "turn"  # no forward speed, by design
-        if self.state in ("cruise", "turn") and not on_the_spot and abs(see.get("speed", 0.0)) < STALL_CMS:
+        if self.state in ("cruise", "turn", "back") and not on_the_spot and abs(see.get("speed", 0.0)) < STALL_CMS:
             if self.moving_at is None:
                 self.moving_at = now
             elif now - self.moving_at >= STALL_S and t >= STALL_S:
                 self.moving_at = None
-                self._go("back", now, see)
+                if self.state == "back":
+                    self.bumped = True  # the sensors can't see it, but it's there: no more backing up here
+                    self._go("turn", now, see)
+                else:
+                    self._back(now, see)
                 t = 0.0
         else:
             self.moving_at = None
+
+        if self.state == "boxed":
+            if dist >= clear_at:
+                self._go("cruise", now, see)
+            else:
+                self.note = BOXED
+                return 0.0, 0.0
 
         if self.state == "cruise":
             if dist < turn_at:
@@ -143,6 +179,7 @@ class Autopilot:
                 self._go("turn", now, see)
                 t = 0.0
             else:
+                self.bumped = False  # driving off forwards: whatever it bumped is behind it now
                 self.note = "Cruising." if not near else f"Cruising: something {dist:.0f} cm ahead."
                 return cruise, 0.0
 
@@ -157,9 +194,12 @@ class Autopilot:
                 self.note = "Clear ahead again."
                 return cruise, 0.0
             if t >= TURN_MAX_S or (not see.get("tank") and dist <= brake_conf["stop"] + 5):
-                self._go("back", now, see)  # a car can't turn on the spot: make room first
+                self._back(now, see)  # a car can't turn on the spot: make room first
                 t = 0.0
-            else:
+            if self.state == "boxed":
+                self.note = BOXED
+                return 0.0, 0.0
+            if self.state == "turn":
                 way = "right" if self.side > 0 else "left"
                 self.note = f"Turning {way}: something {dist:.0f} cm ahead." if near else f"Turning {way}."
                 if see.get("tank"):
@@ -168,9 +208,10 @@ class Autopilot:
 
         if self.state == "back":
             backed = abs(see.get("travel", 0.0) - self.travel0)
-            if backed >= BACK_CM or t >= BACK_MAX_S:
+            room = self._room(see)
+            if backed >= BACK_CM or t >= BACK_MAX_S or room <= 0:
                 self._go("turn", now, see)
-                self.note = "Turning again."
+                self.note = "Turning again." if room > 0 else "Turning again: the map shows something just behind."
                 return (0.0, self.side * cruise) if see.get("tank") else (slow, float(self.side))
             self.note = f"Backing up to make room ({backed:.0f} cm)."
             if see.get("tank"):
