@@ -26,6 +26,8 @@ PAUSE_S = 0.5         # the latest reading is older than this: the link has stal
 READING_WAIT_S = 4.0  # ... and give up if no fresh reading comes for this long (on a real car, WiFi stalled >1 s)
 SIDE_LIMIT_S = 6.0    # s: give up on one side after this (no end stop?)
 MARGIN = 4            # degrees kept clear of each end stop
+CENTRE_DEG = 3        # the steering counts as centred within this many degrees ...
+CENTRE_TRIES = 3      # ... turning towards it up to this many times (on the floor one turn can stop short)
 TURN_SPEED = 25       # % drive speed while measuring the turning circle
 TURN_STEER_FIRST = 0.8  # s: the wheels turn to full lock before the car moves
 KEEP = 0.6            # s: the page must keep asking, or the turning drive stops
@@ -162,16 +164,30 @@ class Calibration:
             raise RuntimeError("The steering hardly moved. Is a motor on that port, and free to turn?")
         centre = (lo + hi) / 2
         self.set_job(what="steer", state="running", auto=auto, note="Turning back to the centre…")
-        now = self._fresh(port, send, reading, clock(), sleep, clock)[0]
-        if not send(f"M {port} rotate {int(round(centre - now))} 30"):
-            raise RuntimeError("Steering calibration was interrupted.")
-        t0 = clock()
-        while clock() - t0 < 4 and abs(self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre) > 3:
-            if self.abort.is_set():
-                raise RuntimeError("Stopped.")
-        sleep(0.3)
-        if abs(self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre) > 3:
-            raise RuntimeError("The steering didn't get back to the centre, so it wasn't set. Try again.")
+        for attempt in range(CENTRE_TRIES):
+            # With the wheels on the floor, friction and slack in the gears can leave one turn a few
+            # degrees short: look where it stopped and turn the rest of the way.
+            now = self._fresh(port, send, reading, clock(), sleep, clock)[0]
+            if abs(now - centre) <= CENTRE_DEG:
+                break
+            if not send(f"M {port} rotate {int(round(centre - now))} {30 + 15 * attempt}"):
+                raise RuntimeError("Steering calibration was interrupted.")
+            t0, last, still = clock(), None, 0
+            while clock() - t0 < 4:
+                if self.abort.is_set():
+                    raise RuntimeError("Stopped.")
+                a, at = self._fresh(port, send, reading, clock(), sleep, clock)
+                if abs(a - centre) <= CENTRE_DEG:
+                    break
+                still = still + 1 if last is not None and abs(a - last) < 1 else 0
+                if still >= STILL_READINGS:
+                    break  # stopped short
+                last = a
+            sleep(0.3)
+        off = self._fresh(port, send, reading, clock(), sleep, clock)[0] - centre
+        if abs(off) > CENTRE_DEG:
+            raise RuntimeError(f"The steering stopped {abs(off):.0f}° from the centre after {CENTRE_TRIES} tries, "
+                               "so it wasn't set. Check that nothing stops it turning, then try again.")
         if self.abort.is_set() or not send(f"M {port} zero 0 50"):
             raise RuntimeError("Steering calibration was interrupted.")
         each = span / 2

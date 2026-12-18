@@ -34,6 +34,7 @@ class SteeringMotor:
         self.clock, self.gaps = clock, gaps
         self.angle, self.lo, self.hi, self.lines = 0.0, lo, hi, []
         self.report = None
+        self.short = []  # degrees each rotate stops short by, in turn (friction with the wheels on the floor)
 
     def send(self, line):
         self.lines.append(line)
@@ -44,7 +45,8 @@ class SteeringMotor:
         if action == "run":
             self.angle = max(self.lo, min(self.hi, self.angle + v * 0.5))
         elif action == "rotate":
-            self.angle = max(self.lo, min(self.hi, self.angle + v))
+            miss = min(abs(v), self.short.pop(0)) if self.short else 0
+            self.angle = max(self.lo, min(self.hi, self.angle + v - math.copysign(miss, v)))
         elif action == "zero":
             self.lo, self.hi, self.angle = self.lo - self.angle, self.hi - self.angle, 0.0
         return True
@@ -68,6 +70,25 @@ class SteerTest(unittest.TestCase):
         self.assertTrue(all(abs(int(x.split()[3])) <= cb.STEER_SPEED for x in motor.lines if " run " in x))  # gently
         self.assertEqual(fresh().snapshot()["steer"], None)
         self.assertEqual(cb.Calibration(cal.config).snapshot()["steer"]["eachWay"], r["eachWay"])  # saved
+
+    def test_a_turn_back_that_stops_short_is_finished_off(self):
+        """On the car, with the wheels on the floor, the turn back to the centre stopped short and
+        the search failed, though it had found both stops."""
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-100.0, hi=100.0)
+        motor.short = [12, 5]
+        r = cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertAlmostEqual(r["eachWay"], 100, delta=2)
+        self.assertEqual(len([x for x in motor.lines if " rotate " in x]), 3)
+        self.assertLessEqual(abs(motor.lo + motor.hi) / 2, cb.CENTRE_DEG)  # centre is near 0 now
+
+    def test_steering_that_wont_reach_the_centre_isnt_set(self):
+        cal, clock = fresh(), Clock()
+        motor = SteeringMotor(clock, lo=-100.0, hi=100.0)
+        motor.short = [80, 80, 80]
+        with self.assertRaisesRegex(RuntimeError, "stopped .*° from the centre after 3 tries"):
+            cal.find_steer("D", motor.send, motor.reading, sleep=clock.sleep, clock=clock)
+        self.assertIsNone(cal.snapshot()["steer"])
 
     def test_a_link_that_stalls_mid_turn_is_not_an_end_stop(self):
         """On the car, readings that stopped for a moment (WiFi) looked like the steering standing
