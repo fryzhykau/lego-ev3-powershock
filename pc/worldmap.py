@@ -77,6 +77,7 @@ CAM_WEIGHT = 0.5    # how much the camera counts in the map, against the infrare
 CAM_FRESH = 1.5     # s: an older camera view isn't shown or used
 CAREFUL = ("person", "cat", "dog", "bird")  # things the brake gives more room to
 CAREFUL_NEAR = 150.0  # cm
+CLEAR_REACH = 80.0  # cm: how far to each side clearance() looks
 FIT_BIN = 5.0       # cm: one placement sample is kept per this much distance
 FIT_KEEP = 20       # most placement samples kept
 
@@ -399,6 +400,32 @@ class WorldMap:
         """cm the wheels have driven, either way, since the map started (for the turning circle)."""
         with self.lock:
             return self.travel
+
+    def heading(self):
+        """Which way the robot faces (radians, anticlockwise), and whether a gyro measures it."""
+        with self.lock:
+            return self.odo.th, any(s["kind"] == "gy" for s in self.sensors.values())
+
+    def clearance(self, reach=CLEAR_REACH):
+        """How clear the map says each side is, ahead-left and ahead-right of the robot, within
+        `reach` cm: (left, right). Free cells count 1, cells where something was seen count -3,
+        cells never seen 0. For choosing which way to turn."""
+        with self.lock:
+            o, g = self.odo, self.grid
+            out = []
+            for side in (1, -1):  # left is anticlockwise
+                score, seen = 0, set()
+                for deg in range(20, 95, 10):
+                    a = o.th + side * math.radians(deg)
+                    for r in range(8, int(reach), int(g.cell)):
+                        ij = g.index(o.x + r * math.cos(a), o.y + r * math.sin(a))
+                        if ij is None or ij in seen:
+                            continue
+                        seen.add(ij)
+                        v = g.lo[ij[0] * g.size + ij[1]]
+                        score += -3 if v > SHOW else 1 if v < -SHOW else 0
+                out.append(score)
+            return out[0], out[1]
 
     def eye_now(self):
         """The latest range reading for the brake, with the robot's measured speed, and the robot's settings."""

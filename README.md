@@ -177,6 +177,11 @@ Which stick drives which motor. Pick a starting layout, then fine-tune each moto
   - **Use the camera too** (on by default, with a camera set up): the camera watches the floor across the robot's whole width, not just the sensor's narrow line. The nearer of the two counts. It works without an infrared sensor too, but then only for driving forward.
   - **People and pets:** with [object recognition](#object-recognition-optional) set up, a person, cat, dog or bird close ahead makes the brake keep twice the distance, at half the speed.
   - **If the camera stops** while it's the only thing watching, the brake stops the robot, as it does without a sensor reading.
+- **Self-driving** (off until you choose it, on the Driving page): set **Drives by** to **Range sensor only**, turn Motors on, then hold **L1** on the controller (**G** on the keyboard). The robot drives by itself for as long as you hold it.
+  - **What it does:** drives ahead slowly. When its infrared or ultrasonic sensor sees something within about 55 cm, it turns towards the side the map shows clearer, until it has turned a good way and the way ahead is clear. Boxed in, or with the wheels stalled, it backs up about 25 cm with the wheels turned the other way (a three-point turn; a tank turns on the spot instead). With no fresh reading, it waits.
+  - **You stay in charge:** let go and it stops. Push a stick and you drive, for as long as you hold it. Stop, Space, the handbrake and the obstacle brake all still work, and **Speed** is a share of the speed limit.
+  - **Needs** a range sensor facing ahead, and a throttle on a stick (a trigger can't reverse). The card says what's missing. Without a gyro, a car turns for a set time instead of a set angle, until its turning circle has been measured.
+  - **It only sees a narrow line straight ahead,** so chair legs, low things and things to the side can be missed, and backing up is blind. Stay close, and keep it off tables for now. Driving with the camera, which sees the whole width, comes later.
 
 ![How it drives, on the Driving page: speed boost, the obstacle brake, car calibration, and the Car layout with drive on B and C and steering on D](docs/screenshots/driving.png)
 
@@ -226,6 +231,7 @@ Everything the robot needs before driving, in the order you need it:
   A dropped link also switches **Motors** off, even if it comes straight back: the console refuses input that was switched on before the drop, so the slider has to go up again. Motors can't be switched on at all without a link.
 - **With the brick off or out of reach,** the page says so everywhere (the brick's screen reads NOT REACHABLE, each port "Not available") instead of showing the last reading. The same goes for the console itself stopping.
 - **The obstacle brake** only ever takes speed away. It's a help, not a guarantee. The infrared sensor misses thin chair legs and dark or shiny things, and sees only straight ahead. The camera misses things the colour of the floor, and can't see what's right under its nose. Drive slowly near people and pets.
+- **Self-driving** drives only while you hold its button with Motors on, and only after you've chosen it on the Driving page. Everything above still applies to it: it stands in for the sticks, before the controls and the brake.
 - **The console** listens only on `127.0.0.1` and answers only its own page. It refuses requests from other machines, from other websites open in your browser, and with a foreign `Host` name (DNS rebinding).
 - **PowerShock on the brick** listens on TCP port 5000 with no password: anyone on the same network could connect and move the motors.
   - Commands are range-limited, and input size is capped.

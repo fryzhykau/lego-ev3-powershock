@@ -33,6 +33,7 @@ import mapping  # noqa: E402
 import version  # noqa: E402
 import worldmap  # noqa: E402
 import brake  # noqa: E402
+import autopilot  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -137,6 +138,8 @@ class Link:
         self.cal = calibrate.Calibration(None) if practice else calibrate.Calibration()
         self.turn_job = None   # the turning-circle drive while it runs
         self.cal_port = None   # the steering port while its end stops are found: the controls leave it alone
+        self.auto = autopilot.Autopilot()  # self-driving, while its button is held
+        self.auto_info = {"state": "off", "note": "", "held": False}
         self.need_centre = True  # the steering's centre may be wherever it pointed when the program started
         self.down_since = None   # when the link last dropped, to tell a WiFi glitch from a restarted program
         threading.Thread(target=self._run, daemon=True).start()
@@ -535,7 +538,43 @@ class Link:
                 "directErr": (self.telemetry or {}).get("directErr") if self._direct() else None,
                 "holds": self.holds,
                 "drops": self.drops,
+                "auto": dict(self.auto_info),
             }
+
+    def _auto_see(self, eye, robot, now):
+        """What the autopilot goes by, from the map. Takes the world's lock: call without ours."""
+        th, gyro = self.world.heading()
+        left, right = self.world.clearance()
+        tank = (self.world.lay or {}).get("type") == "tank"
+        # a car's heading comes from its steering angle, which is only right once the turning circle is measured
+        trust = gyro or tank or self.cal.steer_ratio() is not None
+        return {"dist": eye["dist"] if eye else None, "hit": bool(eye and eye["hit"]),
+                "fresh": bool(eye) and now - eye["at"] <= brake.STALE, "heading": th if trust else None,
+                "travel": self.world.travelled(), "speed": self.world.speed, "tank": tank,
+                "clear_left": left, "clear_right": right}
+
+    def _autopilot(self, inp, see, m, lay, eye, robot, now):
+        """Self-driving (pc/autopilot.py): while the page says its button is held, the autopilot's
+        throttle and steering stand in for the sticks, before the mapping and the brake. Lock held."""
+        conf = autopilot.settings(m.get("auto"))
+        held = bool(inp and inp.get("auto"))
+        if not held or conf["mode"] == "off" or self.cal_port or self.turn_job or self._direct():
+            if self.auto.since is not None:
+                self.auto.reset()
+            self.auto_info = {"state": "off" if conf["mode"] == "off" else "ready", "note": "", "held": held}
+            return inp
+        why = autopilot.ready(m, lay, eye["kind"] if eye else None, brake.facing(robot.get("eyeAngle", 0)))
+        if why or see is None:
+            self.auto.reset()
+            self.auto_info = {"state": "unable" if why else "ready", "note": why or "", "held": True}
+            return inp
+        if autopilot.taking_over(inp):
+            self.auto.reset()
+            self.auto_info = {"state": "you", "note": "You're driving. Let go of the sticks to hand back.", "held": True}
+            return inp
+        thr, steer = self.auto.step(now, see, conf, brake.settings(m.get("brake")))
+        self.auto_info = {"state": self.auto.state, "note": self.auto.note, "held": True}
+        return autopilot.as_input(inp, m, thr, steer)
 
     def _run(self):
         period = 1.0 / RATE_HZ
@@ -547,16 +586,18 @@ class Link:
             dt, last_t = t0 - last_t, t0
             eye, robot = self.world.eye_now()  # its own lock, taken before ours
             view = self.world.camera_now(t0)
+            see = self._auto_see(eye, robot, t0) if (self.inp or {}).get("auto") else None  # the world's lock too
             with self.lock:
                 s, want, epoch = self.sock, self.want, self.epoch
                 expired = self.armed and t0 - self.inp_at >= INPUT_STALE_S
                 inp = None if expired else self.inp
                 m = self.mapper.mapping
+                lay = worldmap.layout(m)
+                inp = self._autopilot(inp, see, m, lay, eye, robot, t0)
                 actual = self.spin if s is not None and t0 - self.telemetry_at < SPIN_FRESH_S else None
                 res = self.mapper.step(inp, dt, stop=bool(inp and inp.get("stop")), actual=actual)
                 if inp is None:
                     res = dict.fromkeys(mapping.PORTS)
-                lay = worldmap.layout(m)
                 if self.cal_port:
                     # the steering calibration owns the steering, and with the wheels' angle unknown the car waits
                     res = dict.fromkeys(mapping.PORTS)
@@ -1419,6 +1460,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": drive.stop(epoch) is not None, "rearm": True})
             inp["hand"] = bool(b.get("hand"))  # handbrake: the drive motors brake, steering stays
             inp["pad"] = b.get("src", "pad") == "pad"  # calibration is for the real controller only
+            inp["auto"] = b.get("auto") is True  # self-driving's button (L1, or G) is held
             ok = drive.set_input(inp, epoch)
             return self._json({"ok": ok, "rearm": not ok, "why": None if ok else drive.stop_why,
                                "auto": not ok and drive.stop_auto})

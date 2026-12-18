@@ -550,6 +550,15 @@ The hardest problems so far, grouped by where they came from.
 - **Then the WiFi again:** the first automatic centring on the car gave up after 1.3 s, because the reports had stalled for over a second (the link had paused 9 times on that connection). Failing after a second was too strict for this WiFi. Now a stall of more than half a second stops the motor, so it never turns blind, and the search waits up to 4 s for the reports to come back, then carries on from where the steering is.
 - **Centring by itself:** since the centre is lost with every restart, the console centres the steering again the first time Motors comes on after PowerShock starts, once it has been measured by hand. It can't ask the brick whether it restarted without changing the protocol, so it takes a link down for 15 s or more (Java alone needs 10-30 s to start) as a possible restart. The car doesn't drive while the steering searches: with the wheels at an unknown angle, it shouldn't.
 
+## Driving by itself, first with the range sensor
+
+- **The question:** can the car drive itself without the camera? Yes, roughly. One infrared or ultrasonic sensor sees a narrow line straight ahead, so it can wander and steer clear, but not plan a route. Both modes are planned; the sensor one came first.
+- **What was built** (`pc/autopilot.py`): a small plan (cruise, turn, back up, wait) that stands in for the sticks while L1 (or G) is held. It goes through the controls mapping and the obstacle brake like a controller would, so every safety stop stays as it was. When it has to turn, the occupancy map picks the side: free cells count for a side, cells where something was seen count against it.
+- **A car can't turn on the spot:** blocked while turning, it backs up a short way with the wheels the other way, a three-point turn. Backing up is blind with a forward sensor, so it's kept to about 25 cm.
+- **Trusting the heading:** a car without a gyro gets its heading from the steering angle, which is only right after the turning circle has been measured. Until then it turns for a set time instead of a set angle.
+- **Small slips caught in testing:** the page's settings handler took any setting called "mode" for a motor port's mode, so the new switch saved but didn't change. A tank turning on the spot has no forward speed, which first looked like stalled wheels.
+- **Tried in Practice:** in the practice room the robot cruised, turned right and later left around the boxes, without the brake having to step in; letting go stopped it at once. Not yet tried on the real car.
+
 ## Open threads
 
 - **Upload the new brick program** (0.8, with sensors) and try the map on the real robot.

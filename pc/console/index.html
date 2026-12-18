@@ -711,6 +711,7 @@
   /* status bar: the controller's own battery */
   .pad-ico { width: 18px; height: 18px; flex: none; color: var(--muted); }
   #sbDirect.go { color: var(--go); }
+  #autoNow.autogo { color: var(--go); font-weight: 600; }
   #sbPadItem.go .pad-ico { color: var(--go); } #sbPadItem.warn .pad-ico { color: var(--warn); }
   #sbPadBatt { width: 18px; height: 9px; } #sbPadBatt::after { top: 1.5px; height: 3px; }
   @media (max-width: 960px) { #sbPadItem #sbPad { display: none; } }
@@ -1259,7 +1260,7 @@
                 <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> left stick</span><span class="muted" id="mapName"></span>
                 <span><kbd>↑</kbd><kbd>↓</kbd> right stick</span><span><kbd>Q</kbd><kbd>E</kbd> right stick ←→</span>
                 <span><kbd>Shift</kbd> R2</span><span><kbd>Ctrl</kbd> L2</span>
-                <span><kbd>F</kbd> handbrake (◯)</span>
+                <span><kbd>F</kbd> handbrake (◯)</span><span><kbd>G</kbd> self-driving, held (L1)</span>
               </div>
             </div>
           </div>
@@ -1416,6 +1417,10 @@
       <div class="card" style="margin-top:16px">
         <div class="card-head"><h2>Obstacle brake</h2><span class="muted hidden" id="brakeNow"></span></div>
         <div class="brakeset" id="brakeSet"></div>
+      </div>
+      <div class="card" style="margin-top:16px" id="autoCard">
+        <div class="card-head"><h2>Self-driving</h2><span class="muted" id="autoNow" aria-live="polite"></span></div>
+        <div class="brakeset" id="autoSet"></div>
       </div>
       <div class="card" style="margin-top:16px" id="calCard">
         <div class="card-head"><h2>Car calibration</h2><span class="muted">What the car can really do. Repeat any time, for example after rebuilding the steering.</span></div>
@@ -2389,6 +2394,11 @@ function drawControls(force) {
       <label class="toggle"><input type="checkbox" data-k="brake.required" ${bk.required ? "checked" : ""} ${bk.on ? "" : "disabled"}><span class="track"></span><span>Brake coverage required</span></label>
       <p class="help">With coverage required, you can drive only in a direction with a fresh range reading or a clear camera view. The camera covers forward driving. You can still turn a tank on the spot.</p>
       <p class="help">With the camera: it watches the floor across the robot's whole width, not just the sensor's narrow line. With object recognition set up, people and pets close ahead get twice the room, at half the speed. A patterned rug confuses it; then only the sensor counts.</p>`;
+    const au = m.auto || { mode: "off", speed: 40 };
+    $("autoSet").innerHTML = `
+      <label class="field"><span>Drives by</span>${sel("auto.mode", au.mode, [["off", "Off"], ["sensors", "Range sensor only"]])}</label>
+      <label class="field"><span>Speed</span>${range("auto.speed", au.speed, 15, 80, 5, "%")}</label>
+      <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. It goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
   }
   // live output on each card
   const sent = (S.link && S.link.connected && S.link.sending) || {};
@@ -2436,10 +2446,11 @@ function onControlChange(e) {
   const [a, b] = key.split("."), m = S.mapDraft;
   const val = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
   if (el.type === "range") el.nextElementSibling.textContent = el.value + (b === "range" ? "°" : b === "smooth" ? " s" : a === "brake" ? " cm" : "%");
-  if (b === "mode" && val.startsWith("follow:")) m.ports[a] = { mode: "follow", leader: val.slice(7), invert: false };
-  else if (b === "mode") m.ports[a] = { ...MODE_DEFAULTS[val], ...(val === "drive" ? { side: a === "C" ? "right" : "left" } : {}) };
-  else if (MOTOR_PORTS.includes(a)) m.ports[a][b] = val;
-  else m[a][b] = val;
+  const port = MOTOR_PORTS.includes(a);
+  if (port && b === "mode" && val.startsWith("follow:")) m.ports[a] = { mode: "follow", leader: val.slice(7), invert: false };
+  else if (port && b === "mode") m.ports[a] ={ ...MODE_DEFAULTS[val], ...(val === "drive" ? { side: a === "C" ? "right" : "left" } : {}) };
+  else if (port) m.ports[a][b] = val;
+  else (m[a] = m[a] || {})[b] = val;
   m.name = "custom";
   if (e.type === "change") drawControls(true);
   saveMapping();
@@ -2448,6 +2459,7 @@ $("pgrid").addEventListener("input", onControlChange); $("pgrid").addEventListen
 $("offrow").addEventListener("change", onControlChange);
 $("globals").addEventListener("input", onControlChange); $("globals").addEventListener("change", onControlChange);
 $("brakeSet").addEventListener("input", onControlChange); $("brakeSet").addEventListener("change", onControlChange);
+$("autoSet").addEventListener("input", onControlChange); $("autoSet").addEventListener("change", onControlChange);
 $("pgrid").addEventListener("click", async (e) => {
   const n = e.target.closest("[data-nudge]"), h = e.target.closest("[data-home]");
   if (n || h) {
@@ -3401,6 +3413,19 @@ function drawBrake() {
     : k.state === "blind" ? brakeBlindText(k) : k.braking && S.armed ? brakeText(k)
     : (k.dist != null ? `Nearest thing ahead: ${Math.round(k.dist)} cm` : "Clear") + (k.camera ? ", camera watching" : "");
   if ($("brakeNow").textContent !== now) $("brakeNow").textContent = now;
+  drawAuto();
+}
+// Self-driving (pc/autopilot.py): what it's doing now, in the card's head and the camera's corner.
+function drawAuto() {
+  const a = (S.link && S.link.connected && S.link.auto) || { state: "off" }, m = currentMapping();
+  const on = m && m.auto && m.auto.mode !== "off";
+  const key = S.src === "pad" ? "L1" : "G";
+  const now = !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
+    : a.note || "";
+  if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
+  const driving = ["cruise", "turn", "back", "blind"].includes(a.state);
+  $("autoNow").classList.toggle("autogo", driving);
+  if (driving) setHTML($("camHud"), `<b>●</b> Self-driving · ${esc(a.note || "")} · let go of ${key} to stop`);
 }
 // why: what switched the motors off, in a few words ("✕ pressed on the controller"). quiet: the
 // user did it right there (Stop, the slider), so the note under the slider would only repeat it.
@@ -3564,6 +3589,7 @@ function inputState() {
   const k = S.keys, btn = {};
   for (const n in BTN) btn[n] = false;
   btn.circle = k.has("KeyF");  // handbrake
+  btn.L1 = k.has("KeyG");      // self-driving, while held
   const ax = (pos, neg) => (k.has(pos) ? 1 : 0) - (k.has(neg) ? 1 : 0);
   return { name: "Keyboard", lx: ax("KeyD", "KeyA"), ly: ax("KeyS", "KeyW"), rx: ax("KeyE", "KeyQ"), ry: ax("ArrowDown", "ArrowUp"),
     l2: k.has("ControlLeft") || k.has("ControlRight") ? 1 : 0, r2: k.has("ShiftLeft") || k.has("ShiftRight") ? 1 : 0, btn, source: "keys" };
@@ -3648,7 +3674,7 @@ setInterval(async () => {
     const epoch = S.armEpoch;
     try {
       const r = await api("/api/input", { practice: S.link?.practice, epoch, lx: p.lx, ly: p.ly, rx: p.rx, ry: p.ry,
-        l2: p.l2, r2: p.r2, hand: !!p.btn.circle, src: p.source }, 300);
+        l2: p.l2, r2: p.r2, hand: !!p.btn.circle, auto: !!p.btn.L1, src: p.source }, 300);
       if (r.rearm && S.armed && S.armEpoch === epoch) {
         if (r.auto) autoOff(r.why || "the console switched them off"); else motorsOff(r.why || "the console switched them off");
       }

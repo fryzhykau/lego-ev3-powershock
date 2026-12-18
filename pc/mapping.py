@@ -45,6 +45,7 @@ import copy
 import json
 import os
 
+import autopilot
 import brake
 
 AXES = ("LX", "LY", "RX", "RY", "L2", "R2", "R2-L2", "none")
@@ -88,6 +89,7 @@ def default():
     m = copy.deepcopy(TANK)
     m["sticks"] = copy.deepcopy(STICKS)
     m["brake"] = brake.settings({})
+    m["auto"] = autopilot.settings({})
     return m
 
 
@@ -108,7 +110,7 @@ def validate(m):
     if not isinstance(m, dict):
         raise ValueError("mapping must be an object")
     out = {"name": str(m.get("name", "custom"))[:20], "ports": {}, "sticks": _sticks(m.get("sticks")),
-           "brake": brake.settings(m.get("brake"))}
+           "brake": brake.settings(m.get("brake")), "auto": autopilot.settings(m.get("auto"))}
     d = m.get("drive") or {}
     out["drive"] = {"throttle": _axis(d.get("throttle", "LY")), "steer": _axis(d.get("steer", "LX")),
                     "turn": _num(d.get("turn", 100), 0, 100)}

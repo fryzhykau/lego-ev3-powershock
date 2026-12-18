@@ -1,0 +1,227 @@
+"""Self-driving with the range sensor (pc/autopilot.py): the plan on its own, then on the practice car."""
+import math
+import time
+import unittest
+
+import autopilot as ap
+import brake
+import ev3_console as c
+import mapping
+
+BRAKE = brake.settings({})            # stop 15 cm, slow from 40 cm
+CONF = ap.settings({"mode": "sensors", "speed": 40})
+TURN_AT = BRAKE["slow"] + ap.TURN_EXTRA
+
+
+def see(dist=None, fresh=True, heading=0.0, travel=0.0, speed=10.0, tank=False, left=None, right=None):
+    return {"dist": dist, "hit": dist is not None, "fresh": fresh, "heading": heading, "travel": travel,
+            "speed": speed, "tank": tank, "clear_left": left, "clear_right": right}
+
+
+class PlanTest(unittest.TestCase):
+    def test_cruises_while_clear(self):
+        a = ap.Autopilot()
+        self.assertEqual(a.step(0.0, see(), CONF, BRAKE), (0.4, 0.0))
+        self.assertEqual(a.step(0.1, see(dist=TURN_AT + 20), CONF, BRAKE), (0.4, 0.0))
+        self.assertEqual(a.state, "cruise")
+
+    def test_turns_to_the_clearer_side_then_goes_on(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        thr, steer = a.step(0.1, see(dist=TURN_AT - 5, left=12, right=3), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        self.assertEqual(steer, -1.0)  # left is clearer
+        self.assertGreater(thr, 0)
+        # still near: keeps turning, even after turning far enough
+        a.step(0.5, see(dist=TURN_AT, heading=math.radians(50)), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        # clear, but hasn't turned far enough yet
+        a.step(0.6, see(dist=None, heading=math.radians(20)), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        self.assertEqual(a.step(0.7, see(dist=None, heading=math.radians(45)), CONF, BRAKE), (0.4, 0.0))
+        self.assertEqual(a.state, "cruise")
+
+    def test_without_a_heading_it_turns_for_a_while(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(heading=None), CONF, BRAKE)
+        a.step(0.1, see(dist=TURN_AT - 5, heading=None), CONF, BRAKE)
+        a.step(0.5, see(heading=None), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        a.step(0.1 + ap.TURN_MIN_S + 0.05, see(heading=None), CONF, BRAKE)
+        self.assertEqual(a.state, "cruise")
+
+    def test_a_car_blocked_while_turning_backs_up_with_the_wheels_the_other_way(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        _, steer = a.step(0.1, see(dist=TURN_AT - 5, left=0, right=9), CONF, BRAKE)
+        self.assertEqual(steer, 1.0)
+        thr, steer = a.step(0.3, see(dist=BRAKE["stop"] + 2, travel=100), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        self.assertLess(thr, 0)
+        self.assertEqual(steer, -1.0)
+        a.step(0.6, see(dist=BRAKE["stop"] + 4, travel=100 + ap.BACK_CM - 5), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        thr, steer = a.step(0.9, see(dist=BRAKE["stop"] + 8, travel=100 + ap.BACK_CM), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        self.assertEqual((thr > 0, steer), (True, 1.0))  # turns the same way again
+
+    def test_backing_up_is_short_even_if_the_wheels_say_otherwise(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        a.step(0.1, see(dist=TURN_AT - 5), CONF, BRAKE)
+        a.step(0.2, see(dist=BRAKE["stop"]), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        a.step(0.2 + ap.BACK_MAX_S + 0.01, see(dist=BRAKE["stop"]), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+
+    def test_a_tank_turns_on_the_spot_and_never_backs_up_for_room(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(tank=True), CONF, BRAKE)
+        thr, steer = a.step(0.1, see(dist=BRAKE["stop"] + 2, tank=True, left=0, right=5), CONF, BRAKE)
+        self.assertEqual((a.state, thr), ("turn", 0.0))
+        self.assertGreater(steer, 0)
+        a.step(0.3, see(dist=BRAKE["stop"] + 2, tank=True, speed=10), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        for now in (1.0, 2.0, 3.0):  # no forward speed while it turns on the spot: that isn't a stall
+            a.step(now, see(dist=BRAKE["stop"] + 2, tank=True, speed=0.0), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+
+    def test_no_fresh_reading_waits(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(), CONF, BRAKE)
+        self.assertEqual(a.step(0.1, see(fresh=False), CONF, BRAKE), (0.0, 0.0))
+        self.assertEqual(a.state, "blind")
+        self.assertEqual(a.step(0.2, see(), CONF, BRAKE), (0.4, 0.0))
+
+    def test_stalled_wheels_back_off(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(speed=0.0), CONF, BRAKE)
+        a.step(1.0, see(speed=0.0), CONF, BRAKE)
+        self.assertEqual(a.state, "cruise")
+        thr, _ = a.step(1.0 + ap.STALL_S + 0.05, see(speed=0.0), CONF, BRAKE)
+        self.assertEqual(a.state, "back")
+        self.assertLess(thr, 0)
+
+    def test_meeting_something_again_soon_keeps_turning_the_same_way(self):
+        a = ap.Autopilot()
+        a.step(0.0, see(heading=None), CONF, BRAKE)
+        a.step(0.1, see(dist=TURN_AT - 5, heading=None, left=0, right=9), CONF, BRAKE)
+        a.step(2.0, see(heading=None), CONF, BRAKE)  # turned right, clear again
+        self.assertEqual(a.state, "cruise")
+        _, steer = a.step(3.0, see(dist=TURN_AT - 5, heading=None, left=9, right=0), CONF, BRAKE)
+        self.assertEqual(steer, 1.0)  # still right: it's going round something
+
+
+class InputTest(unittest.TestCase):
+    def test_stands_in_for_the_sticks_the_controls_use(self):
+        car = mapping.validate(mapping.CAR)
+        out = ap.as_input({"lx": 0.9, "ry": 0.2, "hand": True, "auto": True}, car, 0.5, -1.0)
+        self.assertEqual((out["ry"], out["lx"], out["rx"], out["ly"]), (-0.5, -1.0, 0.0, 0.0))
+        self.assertTrue(out["hand"] and out["auto"])  # the handbrake still works
+        self.assertFalse(out["pad"])  # no stick calibration on made-up values
+        m = mapping.validate(dict(mapping.CAR, drive={"throttle": "R2-L2", "steer": "LX", "turn": 100}))
+        out = ap.as_input({}, m, -0.4, 0.0)
+        self.assertEqual((out["r2"], out["l2"]), (0.0, 0.4))
+
+    def test_a_pushed_stick_takes_over(self):
+        self.assertFalse(ap.taking_over({"lx": 0.1, "ry": -0.2, "r2": 0.0}))
+        self.assertTrue(ap.taking_over({"lx": 0.0, "ry": -0.6}))
+        self.assertTrue(ap.taking_over({"r2": 0.5}))
+
+    def test_settings(self):
+        self.assertEqual(ap.settings(None), {"mode": "off", "speed": ap.CRUISE})
+        self.assertEqual(ap.settings({"mode": "fly", "speed": 500}), {"mode": "off", "speed": 80})
+        self.assertEqual(ap.settings({"mode": "sensors", "speed": "x"})["speed"], ap.CRUISE)
+
+    def test_what_it_needs(self):
+        car = mapping.validate(mapping.CAR)
+        lay = c.worldmap.layout(car)
+        self.assertIsNone(ap.ready(car, lay, "ir", 1))
+        self.assertIn("infrared or ultrasonic", ap.ready(car, lay, None, 0))
+        self.assertIn("doesn't face ahead", ap.ready(car, lay, "us", 0))
+        self.assertIn("drive ports", ap.ready(car, None, "ir", 1))
+        trig = mapping.validate(dict(mapping.CAR, drive={"throttle": "R2", "steer": "LX", "turn": 100}))
+        self.assertIn("trigger", ap.ready(trig, lay, "ir", 1))
+
+
+def inside(px, py, box, margin=0.0):
+    x0, y0, x1, y1 = box
+    return x0 - margin <= px <= x1 + margin and y0 - margin <= py <= y1 + margin
+
+
+class PracticeCarTest(unittest.TestCase):
+    """The practice car in its room (2.8 x 1.8 m, two boxes), infrared sensor ahead."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fake = c.FakeEV3()
+        err = cls.fake.start()
+        if err:
+            raise unittest.SkipTest(err)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fake.stop()
+
+    def setUp(self):
+        self.link = c.Link(practice=True)
+        m = mapping.validate(dict(mapping.CAR, auto={"mode": "sensors", "speed": 60}))
+        self.link.set_mapping(m)
+        self.assertTrue(self.link.connect("127.0.0.1"))
+        t = time.monotonic()
+        while self.link.world.eye_now()[0] is None and time.monotonic() - t < 3:
+            time.sleep(0.05)
+        self.epoch = self.link.arm(self.link.status()["epoch"])["epoch"]
+        self.still = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "l2": 0.0, "r2": 0.0, "pad": False}
+
+    def tearDown(self):
+        self.link.disconnect()
+
+    def hold(self, seconds, inp, watch=None):
+        t = time.monotonic()
+        while time.monotonic() - t < seconds:
+            self.assertTrue(self.link.set_input(inp, self.epoch), self.link.status()["stopWhy"])
+            if watch:
+                watch()
+            time.sleep(0.03)
+
+    def test_wanders_the_room_without_running_into_anything(self):
+        start = self.fake.pose
+        boxes = [(70, -10, 100, 30), (140, -75, 175, -45)]
+        hits, states = [], set()
+        r = c.worldmap.ROBOT
+
+        def watch():
+            x, y, th = self.fake.pose
+            fx, fy = x + r["eyeAhead"] / 10 * math.cos(th), y + r["eyeAhead"] / 10 * math.sin(th)
+            if not inside(fx, fy, (-60, -90, 220, 90)) or any(inside(fx, fy, b) for b in boxes):
+                hits.append((round(fx), round(fy)))
+            states.add(self.link.status()["auto"]["state"])
+        self.hold(14, dict(self.still, auto=True), watch)
+        x, y, _ = self.fake.pose
+        self.assertEqual(hits, [], "the car's nose went into a wall or a box")
+        self.assertGreater(self.link.world.travelled(), 100, "it hardly moved")
+        self.assertIn("turn", states)
+        self.assertNotEqual((round(x), round(y)), (round(start[0]), round(start[1])))
+
+    def test_letting_go_stops_it_and_it_drives_only_when_switched_on(self):
+        self.hold(2.0, dict(self.still, auto=True))
+        self.assertGreater(abs(self.link.world.speed), 1)
+        self.hold(1.0, self.still)  # button let go: the sticks are at rest
+        self.assertLess(abs(self.link.world.speed), 1)
+        self.assertEqual(self.link.status()["auto"]["state"], "ready")
+
+        self.link.set_mapping(mapping.validate(dict(mapping.CAR, auto={"mode": "off"})))
+        self.hold(1.5, dict(self.still, auto=True))
+        self.assertLess(abs(self.link.world.speed), 1)
+        self.assertEqual(self.link.status()["auto"]["state"], "off")
+
+    def test_a_pushed_stick_takes_over(self):
+        self.hold(1.0, dict(self.still, auto=True))
+        self.hold(1.0, dict(self.still, auto=True, ry=0.8))  # pulled back: reverse, the driver's choice
+        self.assertEqual(self.link.status()["auto"]["state"], "you")
+        self.assertLess(self.link.world.speed, -1)
+
+
+if __name__ == "__main__":
+    unittest.main()

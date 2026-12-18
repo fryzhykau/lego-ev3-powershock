@@ -18,6 +18,7 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 ## [Unreleased]
 
 ### Added
+- **Self-driving with the range sensor:** on the Driving page, set **Self-driving** to **Range sensor only**, turn Motors on and hold **L1** (**G** on the keyboard): the robot drives ahead slowly, turns towards the clearer side (from the map) when its infrared or ultrasonic sensor sees something, and backs up a little when it's boxed in or stalled. Let go and it stops; push a stick and you drive. It runs on the laptop, so no brick upload is needed. Driving with the camera comes later.
 - **Free roll:** a new **Letting go: Free roll** switch on each drive and speed port, next to Smoothing (off by default).
   - With the stick at the centre, the motors go slack and the car rolls on, instead of being slowed down to a stop.
   - Pushing the stick the other way while it rolls brakes, and the further you push, the harder it brakes: fully back stops it from full speed in about 0.4 s.
@@ -64,6 +65,7 @@ All notable changes to PowerShock. The format follows [Keep a Changelog](https:/
 - **Reconnecting after a drop is quicker** (brick program, needs an upload). The brick used to keep serving its old connection for up to 5 s when it hadn't heard that the link was gone, while the console's new one waited. Now the newest connection that sends a command takes over at once, and the old one is closed (motors stop). A scan or address check, which sends nothing, never takes over. The practice brick does the same.
 - **The top bar fits again with the brick on WiFi:** the brick's address no longer shows twice, the program reads "PowerShock running" (the full sentence is its tooltip), and when space runs out the longer items end in "…" so **Stop motors** always stays in view.
 ### Security
+- **Self-driving can only drive while its button is held** with Motors on, and only once chosen on the Driving page (off by default). It stands in for the sticks before the controls mapping, so the obstacle brake, Stop, the handbrake, the 0.3 s input timeout and the brick's watchdog all still apply, and a pushed stick takes over.
 - **The car doesn't drive while the steering looks for its end stops.** Before, the throttle still worked during **Find steering limits**, with the wheels at an unknown angle.
 - **Safety rule changed on purpose:** Motors on no longer always stays off after a dropped link (see **Changed**). It comes back only after a stop nobody chose, within a minute, with the page in front, the link and controller back, and every stick, trigger and button let go. The console tells the page which stops were automatic, so a Stop pressed on another console page is never undone.
 
