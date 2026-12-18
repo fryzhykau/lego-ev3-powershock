@@ -72,6 +72,19 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(a.state, "turn")
         self.assertEqual((thr > 0, steer), (True, 1.0))  # turns the same way again
 
+    def test_a_slow_back_up_still_makes_room(self):
+        """On the real car (thick carpet, tired batteries) it backed up at about 4 cm/s, and every
+        back-up ended after 2.5 s at 10 cm: too little room for a long car to turn."""
+        a = ap.Autopilot()
+        blocked_while_turning(a)
+        self.assertEqual(a.state, "back")
+        now, travel = 0.3, 100.0
+        while a.state == "back" and now < 0.3 + ap.BACK_MAX_S + 1:
+            now, travel = now + 0.25, travel + 1.0  # 4 cm/s
+            a.step(now, see(dist=BRAKE["stop"] + 4, travel=travel, speed=-4.0), CONF, BRAKE)
+        self.assertEqual(a.state, "turn")
+        self.assertGreaterEqual(travel - 100, ap.BACK_CM)  # the whole way, not cut short by the clock
+
     def test_backing_up_is_short_even_if_the_wheels_say_otherwise(self):
         a = ap.Autopilot()
         a.step(0.0, see(), CONF, BRAKE)
@@ -251,6 +264,19 @@ class DriveCheckTest(unittest.TestCase):
             self.assertAlmostEqual(car.pos, 0.0, delta=1.0)
             self.assertAlmostEqual(car.th, 0.0, delta=2.0)
 
+    def test_nose_up_to_something_it_backs_up_first(self):
+        """On the real car, Test 3 left the nose 19 cm from something: forward only met the brake."""
+        for gyro in (False, True):
+            car = PretendCar(wall=30, gyro=gyro, coast=2.0)
+            check = ap.DriveCheck()
+            res = car.run(check)
+            self.assertEqual(check.first, -1)
+            self.assertTrue(res["ok"] and res["confirmed"], res)
+            self.assertAlmostEqual(car.pos, 0.0, delta=1.0)  # ends where it began
+        res = PretendCar(wall=30, reverse=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])  # still catches a reversed drive
+        self.assertIn("backwards", res["note"])
+
     def test_without_a_gyro_the_wheels_stay_straight(self):
         car = PretendCar()
         car.run(ap.DriveCheck())
@@ -305,6 +331,131 @@ class DriveCheckTest(unittest.TestCase):
         self.assertEqual(check.step(0.0, blind), (0.0, 0.0, None))
         self.assertEqual(check.step(1.0, blind), (0.0, 0.0, None))
         self.assertEqual(check.phase, "start")
+
+
+class ArcCar:
+    """A pretend car that turns on a circle of radius `radius` cm at full lock (a tank: on the spot),
+    2 cm per step forward, with a gyro. `wall`: something this far ahead stops it going forward."""
+
+    def __init__(self, radius=40.0, tank=False, wall=None, stuck=False, spin=False):
+        self.radius, self.tank, self.wall, self.stuck, self.spin = radius, tank, wall, stuck, spin
+        self.x = self.y = self.th = self.travel = 0.0
+
+    def see(self, now):
+        near = self.wall is not None and self.wall - self.x
+        return {"dist": near if near is not False and near is not None else None,
+                "hit": near is not False and near is not None, "fresh": True, "at": now, "heading": self.th,
+                "gyro": True, "travel": self.travel, "tank": self.tank, "x": self.x, "y": self.y,
+                "clear_left": 0, "clear_right": 0, "behind": None}
+
+    def run(self, man, limit=200.0):
+        now = 0.0
+        while now < limit:
+            thr, steer, res = man.step(now, self.see(now), BRAKE)
+            if res is not None:
+                return res
+            if not self.stuck:
+                if self.tank:
+                    self.th -= math.radians(6) * steer / ap.MOVE_THROTTLE  # on the spot, right is clockwise
+                else:
+                    ds = 2.0 * thr / ap.MOVE_THROTTLE
+                    if self.wall is not None and ds > 0 and self.x + ds > self.wall - BRAKE["stop"]:
+                        ds = 0.0  # the brake holds it
+                    self.travel += abs(ds)
+                    if not self.spin:  # spinning: the wheels turn, the car stays put
+                        self.th -= ds / self.radius * steer
+                        self.x += ds * math.cos(self.th)
+                        self.y += ds * math.sin(self.th)
+            now += 0.1
+        raise AssertionError("never finished")
+
+
+class ManoeuvreTest(unittest.TestCase):
+    def test_test_3_drives_a_full_circle_each_way(self):
+        res = ArcCar(radius=40).run(ap.Circle())
+        self.assertTrue(res["ok"], res)
+        for side in ("right", "left"):
+            self.assertAlmostEqual(res["circles"][side], 2 * math.pi * 40, delta=6)
+
+    def test_test_3_stops_for_something_in_the_way(self):
+        res = ArcCar(radius=40, wall=0.0).run(ap.Circle())  # right in front of a wall
+        self.assertFalse(res["ok"])
+        self.assertIn("in the way", res["note"])
+
+    def test_test_3_measures_from_part_of_a_circle(self):
+        """On the real car something came within reach 67° into the circle; that was still enough."""
+        car = ArcCar(radius=40, wall=50.0)
+        res = car.run(ap.Circle())  # the wall ends it about 50° round
+        self.assertFalse(res["ok"])
+        self.assertIn("part of the circle", res["note"])
+        self.assertAlmostEqual(res["circles"]["right"], 2 * math.pi * 40, delta=12)
+        # and it went back along its arc to where it began (the owner asked for that)
+        self.assertIn("drove back to where it began", res["note"])
+        self.assertLess(math.hypot(car.x, car.y), 3)
+        self.assertLess(abs(math.degrees(car.th)), 5)
+
+    def test_test_3_stops_if_the_wheels_do(self):
+        res = ArcCar(stuck=True).run(ap.Circle())
+        self.assertFalse(res["ok"])
+        self.assertIn("stopped turning", res["note"])
+
+    def test_test_3_going_back_stops_for_something_behind(self):
+        car = ArcCar(radius=40, wall=50.0)
+        see = car.see
+        car.see = lambda now: dict(see(now), behind=ap.BACK_SPARE)  # the map: something right behind
+        res = car.run(ap.Circle())
+        self.assertIn("stopped", res["note"])
+        self.assertIn("something behind", res["note"])
+
+    def test_test_4_turns_round_in_legs_near_the_same_spot(self):
+        car = ArcCar(radius=40)
+        res = car.run(ap.UTurn(side=1))
+        self.assertTrue(res["ok"], res)
+        self.assertGreaterEqual(res["turned"], ap.UTURN_DEG)
+        self.assertGreater(res["legs"], 2)  # forward and back, not one big circle
+        self.assertLess(res["drift"], 60)
+
+    def test_test_4_with_a_wall_ahead_uses_shorter_legs(self):
+        res = ArcCar(radius=40, wall=35.0).run(ap.UTurn(side=1))
+        self.assertTrue(res["ok"], res)
+
+    def test_test_4_that_cannot_finish_goes_back_to_where_it_began(self):
+        keep = ap.UTURN_LEGS
+        ap.UTURN_LEGS = 3  # too few legs to turn round: it gives up
+        try:
+            car = ArcCar(radius=40)
+            res = car.run(ap.UTurn(side=1))
+        finally:
+            ap.UTURN_LEGS = keep
+        self.assertFalse(res["ok"])
+        self.assertIn("went back over its legs to where it began", res["note"])
+        self.assertLess(math.hypot(car.x, car.y), 3)
+        self.assertLess(abs(math.degrees(car.th)), 5)
+
+    def test_spinning_wheels_stop_tests_3_and_4(self):
+        """On the real car (thick carpet, flat batteries) Test 4's legs each counted 12 cm on the wheels
+        while the gyro saw no turning at all: the car wasn't going anywhere."""
+        for man, name in ((ap.Circle(), "Test 3"), (ap.UTurn(side=1), "Test 4")):
+            res = ArcCar(spin=True).run(man)
+            self.assertFalse(res["ok"])
+            self.assertTrue(res["note"].startswith(name + " stopped"), res["note"])
+            self.assertIn("spinning", res["note"])
+            self.assertNotIn("went back", res["note"])
+
+    def test_test_4_boxed_in_gives_up(self):
+        res = ArcCar(stuck=True).run(ap.UTurn(side=1))
+        self.assertFalse(res["ok"])
+        self.assertIn("boxed in", res["note"])
+
+    def test_a_tank_turns_round_on_the_spot(self):
+        car = ArcCar(tank=True)
+        res = car.run(ap.UTurn(side=1))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((car.x, car.y), (0.0, 0.0))
+
+    def test_the_summary_is_the_manoeuvre_s_own(self):
+        t = {"kind": "circle", "travel0": 0.0, "turns": 0, "backs": 0, "boxed": 0, "check": "Forward is forward: x."}
+        self.assertEqual(ap.test_summary("Test 3 finished.", t), "Test 3 finished. Before it set off: forward is forward: x.")
 
 
 class InputTest(unittest.TestCase):
@@ -553,6 +704,55 @@ class PracticeCarTest(unittest.TestCase):
         self.assertGreater(max(far), 40, "it hardly went anywhere")
         x, y, _ = self.fake.pose
         self.assertLess(math.hypot(x - start[0], y - start[1]), 45, last)  # really back, not just by the map
+
+    def run_test(self, kind, limit=60):
+        self.link.stop(self.epoch)
+        self.arm()  # the whole thing: steering, the drive check, then the manoeuvre
+        self.assertTrue(self.link.test_drive(self.epoch, kind=kind)["ok"])
+        t = time.monotonic()
+        while time.monotonic() - t < limit and self.link.status()["auto"]["test"] is not None:
+            self.hold(0.2, self.still)
+        return self.link.status()["auto"]["last"]
+
+    def test_test_1_out_of_time_still_comes_back(self):
+        keep = ap.HOME_OUT_CM, ap.TEST_SPEED, ap.TESTS
+        ap.HOME_OUT_CM, ap.TEST_SPEED = 10000.0, 80  # far further than it can go in the time
+        ap.TESTS = dict(ap.TESTS, home=6.0)
+        self.link.set_mapping(mapping.validate(dict(mapping.CAR, auto={"mode": "sensors", "speed": 80})))
+        try:
+            start = self.fake.pose
+            last = self.run_test("home", limit=90)
+        finally:
+            ap.HOME_OUT_CM, ap.TEST_SPEED, ap.TESTS = keep
+        self.assertIn("it couldn't get 5 m out in time, so it came back early", last)
+        x, y, _ = self.fake.pose
+        self.assertLess(math.hypot(x - start[0], y - start[1]), 45, last)
+
+    def test_test_3_measures_the_turning_circle_and_sets_the_steering_ratio(self):
+        self.link.world.set_robot(dict(self.link.world.robot, steerRatio=0.4))  # wrong, as on the real car
+        last = self.run_test("circle")
+        self.assertTrue(last.startswith("Test 3 finished: a full circle each way."), last)
+        self.assertIn("The steering ratio is set", last)
+        t = time.monotonic()
+        while self.link.world.robot["steerRatio"] == 0.4 and time.monotonic() - t < 2:
+            time.sleep(0.05)
+        # the practice car's front wheels turn as far as its steering motor: a ratio of 1
+        self.assertAlmostEqual(self.link.world.robot["steerRatio"], 1.0, delta=0.15)
+
+    def test_test_4_turns_round(self):
+        start = self.fake.pose
+        last = self.run_test("uturn")
+        self.assertTrue(last.startswith("Test 4 finished: it turned round"), last)
+        _, _, th = self.fake.pose
+        turned = abs(math.degrees(math.atan2(math.sin(th - start[2]), math.cos(th - start[2]))))
+        self.assertGreater(turned, 165)  # really round, not just by the gyro's count
+
+    def test_tests_3_and_4_need_the_gyro(self):
+        self.link.world.heading = lambda: (0.0, False)
+        for kind in ("circle", "uturn"):
+            r = self.link.test_drive(self.epoch, kind=kind)
+            self.assertFalse(r["ok"])
+            self.assertIn("gyro", r["error"])
 
     def test_test_1_needs_a_heading_it_can_trust(self):
         self.link.world.heading = lambda: (0.0, False)  # no gyro, and the turning circle not measured

@@ -28,7 +28,8 @@ TURN_MIN_DEG = 40.0   # turn at least this far before going straight again ...
 TURN_MIN_S = 1.2      # ... or for this long, when the heading can't be trusted (no gyro, steering not measured)
 TURN_MAX_S = 4.0      # a turn that takes longer than this is stuck: back up
 BACK_CM = 25.0        # back up this far (the sensor looks ahead, so backing up is blind: keep it short) ...
-BACK_MAX_S = 2.5      # ... or for this long at most
+BACK_MAX_S = 7.0      # ... or for this long at most: on thick carpet with tired batteries a car backed up
+                      # at 4 cm/s, so a shorter limit left it 10 cm back, too little room to turn
 BACK_SPARE = 12.0     # cm: stop this far short of anything the map shows behind (the tail behind the axle, map slack)
 BACK_MIN = 5.0        # cm: less room than this behind isn't worth backing into
 STALL_S = 1.5         # driving, but the wheels haven't moved for this long: stalled
@@ -39,7 +40,11 @@ TEST_SPEED = 30       # the page's tests drive at no more than this % (or Speed,
 TESTS = {             # ... and stop by themselves after this long at most
     "home": 120.0,    # Test 1: out at least HOME_OUT_CM, then back to where it started
     "roam": 60.0,     # Test 2: free roam
+    "circle": 150.0,  # Test 3: a full circle each way at full lock (measures the turning circle)
+    "uturn": 90.0,    # Test 4: turn round, 180 degrees, as near the same spot as it can
 }
+MANOEUVRES = ("circle", "uturn")  # tests that drive a set manoeuvre rather than roam
+HOME_EXTRA_S = 60.0   # Test 1 out of time before it got that far: this long more to come back
 HOME_OUT_CM = 500.0   # Test 1 drives at least this far (by the wheels) before heading back
 HOME_ARRIVE_CM = 20.0  # ... and is back once the map puts it this close to the start
 HOME_NEAR_CM = 60.0   # ... or, once it has been this close, as soon as it gets further away again
@@ -69,8 +74,10 @@ def times(n):
 
 def test_summary(why, test):
     """How a Test drive went, in a sentence for the page."""
-    cm = max(0.0, test.get("travel", test["travel0"]) - test["travel0"])
     after = f" Before it set off: {test['check'][0].lower()}{test['check'][1:]}" if test.get("check") else ""
+    if test.get("kind") in MANOEUVRES:
+        return f"{why}{after}"  # the manoeuvre says what it did
+    cm = max(0.0, test.get("travel", test["travel0"]) - test["travel0"])
     did = [f"{what} {times(test[k])}" for what, k in (("turned", "turns"), ("backed up", "backs"),
                                                        ("was boxed in", "boxed")) if test[k]]
     if not did:
@@ -123,6 +130,7 @@ CHECK_SETTLE_S = 0.5  # stopped this long before reading the distance, so the re
 CHECK_SAMPLES = 3     # ... and from this many readings (the brick sends 4 a second)
 CHECK_MIN_CM = 3.0   # the wheels must turn at least this far each way
 CHECK_SEEN_CM = 4.0  # the distance ahead must change at least this much to count
+CHECK_CLOSE_CM = 45.0  # something nearer than this ahead at the start: back first, then forward
 CHECK_TURN_DEG = 3.0  # the gyro must see it turn at least this much each way to count
 FLIP = "Turn Reverse on (or off) for the {} on the Driving page."
 
@@ -144,6 +152,7 @@ class DriveCheck:
         self.target = CHECK_CM  # how far this leg drives: back as far as forward went, to end where it began
         self.coast = 0.0    # cm it rolled on after the forward leg stopped
         self.gyro = False
+        self.first = 1      # forward first; -1: back first, when something is close ahead
         self.note = "Checking which way is forward: a little forward, then back."
 
     def _go(self, phase, now, see):
@@ -195,20 +204,36 @@ class DriveCheck:
         if self.phase != "start":
             total = abs(see.get("travel", 0.0) - self.leg0)  # with the roll-on after it stopped
             self.moved.append(total)
-            if self.phase == "settle-forward":
+            if len(self.moved) == 1:
                 self.coast = max(0.0, total - self.driven)
                 self.target = max(1.0, total - self.coast)  # stop early by as much as it rolls on
         if self.phase != "start" and self.gyro and see.get("heading") is not None and self.heading0 is not None:
             self.turned.append(math.degrees(see["heading"] - self.heading0))  # anticlockwise positive
         if self.phase == "start":
-            self._go("forward", now, see)
+            # nose up to something, forward would only meet the brake: back first, then forward
+            self.first = -1 if d is not None and d < CHECK_CLOSE_CM else 1
+            if self.first < 0:
+                self.note = "Checking which way is forward: a little back, then forward."
+            self._go("forward" if self.first > 0 else "back", now, see)
             self.leg0 = self.travel0
-            return CHECK_THROTTLE, steer, None
-        if self.phase == "settle-forward":
-            self._go("back", now, see)
+            return CHECK_THROTTLE * self.first, steer, None
+        if len(self.moved) == 1:
+            self._go("back" if self.first > 0 else "forward", now, see)
             self.leg0 = self.travel0
-            return -CHECK_THROTTLE, steer, None
+            return -CHECK_THROTTLE * self.first, steer, None
+        self._forward_first()
         return 0.0, 0.0, self._verdict()
+
+    def _forward_first(self):
+        """Puts a back-first check's readings in forward-first order, so one verdict serves both:
+        dist as (before going forward, after it, after then going back as far), and moved and turned
+        as (forward leg, back leg)."""
+        if self.first > 0:
+            return
+        d0, d1, d2 = self.dist  # start, after backing up, after coming forward again
+        self.dist = [d1, d2, None if None in (d0, d1, d2) else d2 + (d1 - d0)]
+        self.moved = self.moved[::-1]
+        self.turned = self.turned[::-1]
 
     def _range(self):
         """What the range sensor says: (True, False or None for can't tell, how it saw it, cm it saw it move)."""
@@ -274,6 +299,247 @@ class DriveCheck:
         return dict(out, ok=True, confirmed=False,
                     note=f"Forward wasn't confirmed: {why}, while the wheels counted {wheels:.0f} cm each way. "
                          "It drives on: watch that it goes the right way.")
+
+
+MOVE_THROTTLE = 0.3   # the manoeuvres drive at this much stick
+STUCK_S = 1.5         # a leg whose wheels haven't moved for this long is stuck
+STUCK_CM = 1.0        # ... moving less than this
+SLIP_CM = 8.0         # at full lock, this far by the wheels ...
+SLIP_DEG = 1.5        # ... with less turning than this by the gyro: the wheels spin but the car doesn't move
+SPINNING = ("the wheels turn but the car doesn't: the gyro sees no turning. They're spinning on the floor, "
+            "or the car is stuck against something.")
+ARC_MIN_DEG = 45.0    # Test 3: a part of a circle this big still measures the turning circle
+LEG_CM = 25.0         # Test 4: each leg forward or back drives at most this far
+UTURN_DEG = 175.0     # ... and it's turned round once the gyro has seen this much
+UTURN_LEGS = 16       # ... giving up after this many legs
+
+
+def _unwrap(prev, now):
+    """The change in heading from prev to now (radians), the short way round."""
+    d = now - prev
+    return math.atan2(math.sin(d), math.cos(d))
+
+
+class Circle:
+    """Test 3: a full circle to the right at full lock, then one to the left, counted by the gyro.
+    The distance the wheels covered on each is the turning circle's circumference, which with the
+    wheelbase tells how far the front wheels really turn (calibrate.turn_result). A tank spins on
+    the spot instead, and there's nothing to measure."""
+
+    def __init__(self):
+        self.side, self.since, self.heading, self.turned = 1, None, None, 0.0
+        self.travel0, self.moving_at, self.last_travel = 0.0, None, 0.0
+        self.done = {}  # side ("right"/"left") -> cm the wheels covered
+        self.ending = None  # stopped early: (result, travel when it turned back, cm to go back)
+        self.slip_at = None  # (travel, turned) a little way back, to tell spinning wheels
+        self.note = "Driving a full circle to the right."
+        self.state = "circling"
+
+    def _early(self, now, name, see, why):
+        """Stopped before the circle was whole: a part of one still gives the turning circle, if it
+        turned far enough to measure (ARC_MIN_DEG); the distance is scaled up to a whole circle.
+        Then it drives back along the same arc to where this circle began (a whole circle before it
+        already ended there), and the test ends once it's back."""
+        deg = abs(math.degrees(self.turned))
+        out = {"ok": False, "circles": dict(self.done), "note": why}
+        if deg >= ARC_MIN_DEG and not self.done.get(name):
+            out["circles"][name] = (see["travel"] - self.travel0) * 360 / deg
+            out["note"] += _arc_note(deg)
+        self.ending = (out, see["travel"], see["travel"] - self.travel0)
+        self.moving_at, self.last_travel = now, see["travel"]
+        self.state, self.note = "circling", "Going back to where the circle began."
+        return self._back(now, see)
+
+    def _back(self, now, see):
+        """Reversing along the arc it came: same lock, the other way. Returns what step() returns."""
+        out, at, cm = self.ending
+        moved = abs(see["travel"] - at)
+        if abs(see["travel"] - self.last_travel) >= STUCK_CM:
+            self.moving_at, self.last_travel = now, see["travel"]
+        behind = see.get("behind")
+        blocked = behind is not None and behind - BACK_SPARE <= 0
+        if moved >= cm - 1 or blocked or now - self.moving_at > STUCK_S * 2:
+            short = max(0.0, cm - moved)
+            out["note"] += (" It drove back to where it began." if short < 3 else
+                            f" It drove back, but stopped {short:.0f} cm short of where it began"
+                            + (" (the map shows something behind)." if blocked else " (the wheels stopped)."))
+            return 0.0, 0.0, out
+        self.note = f"Going back to where the circle began: {cm - moved:.0f} cm to go."
+        return -MOVE_THROTTLE, float(self.side), None
+
+    def step(self, now, see, brake_conf):
+        """Returns (throttle, steer, result): result is None while it runs, then {"ok", "note", "circles"}."""
+        if self.since is None:
+            self.since, self.heading, self.travel0 = now, see["heading"], see["travel"]
+            self.moving_at, self.last_travel = now, see["travel"]
+        if self.ending:
+            return self._back(now, see)
+        if see["heading"] is None:
+            return 0.0, 0.0, {"ok": False, "note": "Test 3 lost the gyro's heading, so it stopped.", "circles": self.done}
+        self.turned += _unwrap(self.heading, see["heading"])
+        self.heading = see["heading"]
+        tank = see.get("tank")
+        near = see["hit"] and see["dist"] is not None and see["dist"] <= brake_conf["stop"] + 5
+        name = "right" if self.side > 0 else "left"
+        if near and not tank:
+            return self._early(now, name, see, f"Test 3 stopped: something {see['dist']:.0f} cm ahead is in the way "
+                                                    "of the circle. A whole one needs about a metre and a half of clear floor.")
+        if abs(see["travel"] - self.last_travel) >= STUCK_CM or tank:
+            self.moving_at, self.last_travel = now, see["travel"]
+        elif now - self.moving_at > STUCK_S * 2:
+            return self._early(now, name, see, "Test 3 stopped: the wheels stopped turning.")
+        if not tank:
+            if self.slip_at is None or see["travel"] - self.slip_at[0] < 0:
+                self.slip_at = (see["travel"], self.turned)
+            elif see["travel"] - self.slip_at[0] >= SLIP_CM:
+                if abs(math.degrees(self.turned - self.slip_at[1])) < SLIP_DEG:
+                    return 0.0, 0.0, {"ok": False, "circles": dict(self.done), "note": "Test 3 stopped: " + SPINNING}
+                self.slip_at = (see["travel"], self.turned)
+        if abs(math.degrees(self.turned)) >= 360:
+            self.done[name] = see["travel"] - self.travel0
+            if self.side < 0:
+                return 0.0, 0.0, {"ok": True, "circles": self.done, "note": "Test 3 finished: a full circle each way."}
+            self.side, self.turned, self.travel0 = -1, 0.0, see["travel"]
+            self.moving_at = now
+            name = "left"
+        self.note = f"Driving a full circle to the {name}: {abs(math.degrees(self.turned)):.0f}° so far."
+        if tank:
+            return 0.0, self.side * MOVE_THROTTLE, None
+        return MOVE_THROTTLE, float(self.side), None
+
+
+def _arc_note(deg):
+    return f" Measured from part of the circle ({deg:.0f}°)."
+
+
+class Retrace:
+    """Undoes a manoeuvre that couldn't be finished: the segments it drove, (direction, steering, cm)
+    in the order driven, are driven again last first, each the other way at the same steering, which
+    takes the car back along the same arcs to where it began. A segment stops early for something
+    near ahead (going forward), something on the map behind (going back), or stalled wheels."""
+
+    def __init__(self, segments, now, see):
+        self.todo = [list(x) for x in segments if x[2] >= 1][::-1]
+        self._begin(now, see)
+
+    def _begin(self, now, see):
+        self.at, self.moving_at, self.last = see["travel"], now, see["travel"]
+
+    def step(self, now, see, brake_conf):
+        """Returns (throttle, steer, done, cm it fell short)."""
+        while self.todo:
+            sign, steer, cm = self.todo[0]
+            moved = abs(see["travel"] - self.at)
+            if moved < cm - 1:
+                break
+            self.todo.pop(0)
+            self._begin(now, see)
+        if not self.todo:
+            return 0.0, 0.0, True, 0.0
+        sign, steer, cm = self.todo[0]
+        way = -sign
+        moved = abs(see["travel"] - self.at)
+        if abs(see["travel"] - self.last) >= STUCK_CM:
+            self.moving_at, self.last = now, see["travel"]
+        behind = see.get("behind")
+        if way > 0:
+            blocked = see["hit"] and see["dist"] is not None and see["dist"] <= brake_conf["stop"] + 5
+        else:
+            blocked = behind is not None and behind - BACK_SPARE <= 0
+        if blocked or now - self.moving_at > STUCK_S * 2:
+            return 0.0, 0.0, True, (cm - moved) + sum(x[2] for x in self.todo[1:])
+        return way * MOVE_THROTTLE, steer, False, 0.0
+
+
+class UTurn:
+    """Test 4: turns the car round (180 degrees by the gyro) as near the same spot as it can: short
+    legs at full lock, forward one way and back the other, as a driver turns in a narrow street.
+    Each leg ends early when something is near ahead (going forward), when the map shows something
+    behind (going back), or when the wheels stop. A tank simply turns on the spot."""
+
+    def __init__(self, side=1):
+        self.side, self.leg, self.legs, self.since = side, 1, 1, None
+        self.heading, self.turned, self.travel0 = None, 0.0, 0.0
+        self.start, self.moving_at, self.last_travel, self.stuck = None, None, 0.0, 0
+        self.segments = []  # the legs driven: (direction, steering, cm), to undo them if it can't finish
+        self.leg_turned = 0.0  # turned when this leg began
+        self.slips = 0         # legs in a row whose wheels turned but the car didn't
+        self.ending = None  # (result, Retrace) while it goes back over its legs
+        self.note, self.state = "Turning round.", "uturn"
+
+    def _record(self, see):
+        self.segments.append((self.leg, float(self.side if self.leg > 0 else -self.side), abs(see["travel"] - self.travel0)))
+
+    def _give_up(self, now, see, out):
+        """It can't finish: go back over its legs to where it began, then end."""
+        self._record(see)
+        self.ending = (out, Retrace(self.segments, now, see))
+        self.note = "Going back over its legs to where it began."
+        return self._undo(now, see, None)
+
+    def _undo(self, now, see, brake_conf):
+        out, back = self.ending
+        thr, steer, done, short = back.step(now, see, brake_conf or {"stop": 15.0})
+        if not done:
+            return thr, steer, None
+        out["note"] += (" It went back over its legs to where it began." if short < 3 else
+                        f" It went back over its legs, but stopped {short:.0f} cm short of where it began.")
+        return 0.0, 0.0, out
+
+    def _next(self, now, see):
+        self._record(see)
+        cm, deg = self.segments[-1][2], abs(math.degrees(self.turned - self.leg_turned))
+        self.slips = self.slips + 1 if cm >= SLIP_CM and deg < SLIP_DEG else 0
+        self.leg_turned = self.turned
+        self.leg, self.legs = -self.leg, self.legs + 1
+        self.since, self.travel0, self.moving_at, self.last_travel = now, see["travel"], now, see["travel"]
+
+    def step(self, now, see, brake_conf):
+        """Returns (throttle, steer, result): result is None while it runs, then {"ok", "note", "legs", "turned"}."""
+        if self.since is None:
+            self.since, self.heading, self.travel0 = now, see["heading"], see["travel"]
+            self.moving_at, self.last_travel, self.start = now, see["travel"], (see.get("x", 0.0), see.get("y", 0.0))
+        if self.ending:
+            return self._undo(now, see, brake_conf)
+        if see["heading"] is None:
+            return 0.0, 0.0, {"ok": False, "legs": self.legs, "turned": 0, "note": "Test 4 lost the gyro's heading, so it stopped."}
+        self.turned += _unwrap(self.heading, see["heading"])
+        self.heading = see["heading"]
+        deg = abs(math.degrees(self.turned))
+        drift = math.hypot(see.get("x", 0.0) - self.start[0], see.get("y", 0.0) - self.start[1])
+        if deg >= UTURN_DEG:
+            return 0.0, 0.0, {"ok": True, "legs": self.legs, "turned": round(deg), "drift": round(drift),
+                              "note": f"Test 4 finished: it turned round ({deg:.0f}°) in {self.legs} "
+                                      f"leg{'s' if self.legs != 1 else ''}, ending {drift:.0f} cm from where it began, by the map."}
+        if self.legs > UTURN_LEGS:
+            return self._give_up(now, see, {"ok": False, "legs": self.legs, "turned": round(deg), "drift": round(drift),
+                                            "note": f"Test 4 gave up after {UTURN_LEGS} legs, {deg:.0f}° round: "
+                                                    "there isn't room to turn here."})
+        self.note = f"Turning round: {deg:.0f}° so far, leg {self.legs}."
+        if see.get("tank"):
+            return 0.0, self.side * MOVE_THROTTLE, None
+        moved = abs(see["travel"] - self.travel0)
+        if abs(see["travel"] - self.last_travel) >= STUCK_CM:
+            self.moving_at, self.last_travel = now, see["travel"]
+        stuck = now - self.moving_at > STUCK_S
+        if self.leg > 0:
+            near = see["hit"] and see["dist"] is not None and see["dist"] <= brake_conf["stop"] + 5
+            end = moved >= LEG_CM or near or stuck
+        else:
+            behind = see.get("behind")
+            end = moved >= LEG_CM or (behind is not None and behind - BACK_SPARE <= 0) or stuck
+        if end and (now - self.since) > 0.3:
+            self.stuck = self.stuck + 1 if moved < STUCK_CM * 2 else 0
+            if self.stuck >= 4:
+                return self._give_up(now, see, {"ok": False, "legs": self.legs, "turned": round(deg), "drift": round(drift),
+                                                "note": f"Test 4 stopped, {deg:.0f}° round: boxed in, it can't move either way."})
+            self._next(now, see)
+            if self.slips >= 2:  # it hasn't really moved: nothing to go back over
+                return 0.0, 0.0, {"ok": False, "legs": self.legs, "turned": round(deg), "drift": round(drift),
+                                  "note": f"Test 4 stopped, {deg:.0f}° round: " + SPINNING}
+        if self.leg > 0:
+            return MOVE_THROTTLE, float(self.side), None
+        return -MOVE_THROTTLE, float(-self.side), None  # back with the wheels the other way: the turn goes on
 
 
 class Autopilot:

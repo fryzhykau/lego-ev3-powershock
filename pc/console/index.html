@@ -1430,7 +1430,9 @@
         <div class="autotest">
           <button class="btn" data-autotest="home" title="Drives at least 5 m by itself, then finds its way back to where it started">Test 1: out 5 m and back</button>
           <button class="btn" data-autotest="roam" title="Drives by itself for a minute, steering clear of what it finds">Test 2: free roam (60 s)</button>
-          <span class="muted" id="autoLast" aria-live="polite">Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.</span>
+          <button class="btn" data-autotest="circle" title="A full circle each way at full lock, counted by the gyro: measures the turning circle and sets the steering ratio. Needs about 1.5 m of clear floor">Test 3: full circles</button>
+          <button class="btn" data-autotest="uturn" title="Turns round, 180° by the gyro, in short legs forward and back, as near the same spot as it can">Test 4: turn round</button>
+          <span class="muted" id="autoLast" aria-live="polite">Each starts by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Tests 3 and 4 need the gyro. Keep the page in front; Stop or a pushed stick ends them.</span>
         </div>
         <p class="help" id="recNow"></p>
       </div>
@@ -3430,6 +3432,8 @@ function drawBrake() {
   drawAuto();
 }
 // Self-driving (pc/autopilot.py): what it's doing now, in the card's head and the camera's corner.
+const TEST_NAMES = { home: "Test 1: out 5 m and back", roam: "Test 2: free roam (60 s)", circle: "Test 3: full circles", uturn: "Test 4: turn round" };
+const TEST_NUM = { home: 1, roam: 2, circle: 3, uturn: 4 };
 function drawAuto() {
   const a = (S.link && S.link.connected && S.link.auto) || { state: "off" }, m = currentMapping();
   const on = m && m.auto && m.auto.mode !== "off";
@@ -3437,13 +3441,13 @@ function drawAuto() {
   const now = a.test != null ? a.note || "Test drive" : !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
     : a.note || "";
   if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
-  const driving = ["centring", "checking", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
+  const driving = ["centring", "checking", "circling", "uturn", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
   $("autoNow").classList.toggle("autogo", driving);
   const testing = a.test != null;
   if (driving) setHTML($("camHud"), `<b>●</b> ${testing ? "Test drive" : "Self-driving"} · ${esc(a.note || "")} · ${testing ? "Stop or push a stick to end it" : `let go of ${key} to stop`}`);
   // the top bar: lit for as long as self-driving has the car, whichever page is open
   const active = driving || a.state === "unable" || a.state === "you" || testing;
-  const sb = $("sbAuto"), short = testing ? `Test ${a.testKind === "home" ? 1 : 2} · ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring" : a.state === "checking" ? "Checking"
+  const sb = $("sbAuto"), short = testing ? `Test ${TEST_NUM[a.testKind] || ""} · ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring" : a.state === "checking" ? "Checking"
     : a.state === "you" ? "You drive" : "Self-driving";
   sb.classList.toggle("hidden", !active);
   sb.classList.toggle("warn", ["boxed", "blind", "unable"].includes(a.state));
@@ -3452,7 +3456,7 @@ function drawAuto() {
   if (sb.title !== tip) { sb.title = tip; sb.setAttribute("aria-label", tip); }
   document.querySelectorAll("[data-autotest]").forEach((btn) => {
     const mine = testing && a.testKind === btn.dataset.autotest;
-    const label = mine ? `Stop test (${Math.ceil(a.test)} s)` : btn.dataset.autotest === "home" ? "Test 1: out 5 m and back" : "Test 2: free roam (60 s)";
+    const label = mine ? `Stop test (${Math.ceil(a.test)} s)` : TEST_NAMES[btn.dataset.autotest];
     if (btn.textContent !== label) btn.textContent = label;
     btn.disabled = testing ? !mine : !(S.link && S.link.connected && S.armed);
   });
@@ -3462,7 +3466,7 @@ function drawAuto() {
     : rec.now ? `Recording this drive (${rec.lines} lines${rec.dropped ? `, ${rec.dropped} dropped` : ""}). Recordings stay on this laptop, in pc/drives/.`
     : `${rec.files} drive${rec.files === 1 ? "" : "s"} recorded, ${mb(rec.bytes)} MB, in pc/drives/ on this laptop. ` + (currentMapping()?.auto?.record === false ? "Recording is off." : "The next one starts with Motors on.");
   if ($("recNow").textContent !== recText) $("recNow").textContent = recText;
-  const last = a.last || a.check || "Both start by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Keep the page in front; Stop or a pushed stick ends them.";
+  const last = a.last || a.check || "Each starts by finding the steering's end stops and centring it, then a little forward and back to check which way is forward. They drive at up to 30% and stop by themselves. Tests 3 and 4 need the gyro. Keep the page in front; Stop or a pushed stick ends them.";
   if ($("autoLast").textContent !== last) $("autoLast").textContent = last;
 }
 document.querySelectorAll("[data-autotest]").forEach((btn) => btn.addEventListener("click", () => busy(btn, async () => {

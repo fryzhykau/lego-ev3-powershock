@@ -385,8 +385,10 @@ class Link:
                 if self.rec:
                     self.rec.event("steering", ok=True, **r)
                 self.cal.set_job(what="steer", state="done", auto=auto,
-                                 note=f"The steering turns {r['eachWay']}° each way. Centre is set, and the steering now "
-                                      f"turns up to {r['range']}°, {calibrate.MARGIN}° short of the stops.")
+                                 note=f"The steering turns {r['eachWay']}° each way. Centre is set"
+                                      + (f" (within {abs(r['off']):.0f}°: it wouldn't turn closer)"
+                                         if abs(r.get("off", 0)) > calibrate.CENTRE_DEG else "")
+                                      + f", and the steering now turns up to {r['range']}°, {calibrate.MARGIN}° short of the stops.")
             except (RuntimeError, OSError) as e:
                 if self.rec:
                     self.rec.event("steering", ok=False, note=str(e))
@@ -656,9 +658,16 @@ class Link:
             if kind == "home" and not (gyro or lay["type"] == "tank" or self.cal.steer_ratio() is not None):
                 return {"ok": False, "error": "To find its way back, Test 1 needs to know which way the car faces: "
                                               "plug in the gyro, or measure the turning circle under Car calibration."}
+            if kind in autopilot.MANOEUVRES and not gyro:
+                return {"ok": False, "error": f"Test {3 if kind == 'circle' else 4} counts its turning with the gyro: "
+                                              "plug one in (port 1 or 2) first."}
+            lock = None
+            if lay["type"] == "car" and lay["steer"]:
+                c = m["ports"][lay["steer"][0]]
+                lock = (c if c["mode"] == "position" else m["ports"][c["leader"]])["range"]
             seconds = autopilot.TESTS[kind]
             self.auto.reset()
-            self.auto_test = {"epoch": epoch, "until": time.monotonic() + seconds, "seconds": seconds, "kind": kind,
+            self.auto_test = {"epoch": epoch, "until": time.monotonic() + seconds, "seconds": seconds, "kind": kind, "lock": lock,
                               "travel0": travel, "turns": 0, "backs": 0, "boxed": 0, "prev": None}
             self.auto_last = ""
             if self.rec:
@@ -719,6 +728,46 @@ class Link:
             test["travel0"], test["check"] = see["travel"], res["note"]  # count the drive from here
         return None if res["ok"] else self._drive_check(inp, m, see, now, test)
 
+    def _manoeuvre(self, inp, m, see, now, test, lay):
+        """Tests 3 and 4: a set manoeuvre (autopilot.Circle, autopilot.UTurn) in place of roaming. Lock held."""
+        man = test.get("man")
+        if man is None:
+            left, right = see.get("clear_left") or 0, see.get("clear_right") or 0
+            man = test["man"] = autopilot.Circle() if test["kind"] == "circle" else autopilot.UTurn(-1 if left > right else 1)
+        thr, steer, res = man.step(now, see, brake.settings(m.get("brake")))
+        if res is None:
+            self.auto.reset()
+            self.auto_info = {"state": man.state, "note": man.note, "held": True}
+            return autopilot.as_input(inp, m, thr, steer)
+        note = res["note"]
+        circles = res.get("circles") or {}
+        if test["kind"] == "circle" and circles and test["lock"] and lay and lay["type"] == "car":
+            base = self.world.robot["base"] / 10
+            said = []
+            for side, cm in circles.items():
+                across = cm / math.pi
+                said.append(f"to the {side} {across:.0f} cm across, the front wheels at "
+                            f"{calibrate.wheel_angle(across, base):.0f}°")
+            note += " Turning circles: " + "; ".join(said) + ". The steering ratio is set from them."
+            threading.Thread(target=self._keep_circles, args=(circles, test["lock"], base), daemon=True).start()
+        if self.rec:
+            self.rec.event("manoeuvre", test=test["kind"], **{k: v for k, v in res.items() if k != "note"})
+        self._end_test(note)
+        self.auto_info = {"state": "ready", "note": "", "held": False}
+        return inp
+
+    def _keep_circles(self, circles, lock, base):
+        """Saves Test 3's turning circles, and the steering ratio they give, for the map. Its own
+        thread: the calibration file is written, and the world's lock is taken (never inside ours)."""
+        for side, cm in circles.items():
+            try:
+                self.cal.turn_result(side, cm, lock, base)
+            except RuntimeError:
+                pass
+        ratio = self.cal.steer_ratio()
+        if ratio:
+            self.world.set_robot(dict(self.world.robot, steerRatio=ratio))
+
     def _homing(self, test, see):
         """Test 1: out at least HOME_OUT_CM from where the driving began, then back there, steering
         by the map. Lock held. Returns what the autopilot should go by, or None once it's back."""
@@ -737,7 +786,8 @@ class Link:
         if away <= autopilot.HOME_ARRIVE_CM or (test["closest"] < autopilot.HOME_NEAR_CM
                                                  and away > test["closest"] + autopilot.HOME_PASSED_CM):
             near = min(away, test["closest"])
-            self._end_test(f"Test 1 finished: after {test['out'] / 100:.1f} m out, it came back to {near:.0f} cm "
+            early = " (it couldn't get 5 m out in time, so it came back early)" if test.get("early") else ""
+            self._end_test(f"Test 1 finished: after {test['out'] / 100:.1f} m out{early}, it came back to {near:.0f} cm "
                            "from where it started, by the map. Measure where it really is to see how far the map is off.")
             return None
         if see.get("heading") is None:
@@ -754,6 +804,11 @@ class Link:
         if test:
             if not self.armed or test["epoch"] != self.epoch or inp is None or inp.get("stop"):
                 self._end_test("Test stopped: the page stopped sending. Keep it in front while the test runs.")
+            elif now >= test["until"] and test["kind"] == "home" and test.get("phase") == "out":
+                # it can't get 5 m out in time (no room?): head back to where it set off all the same
+                test["phase"], test["closest"], test["early"] = "home", test.get("away", 0.0), True
+                test["out"] = test.get("travel", test["travel0"]) - test["travel0"]
+                test["until"] = now + autopilot.HOME_EXTRA_S
             elif now >= test["until"]:
                 self._end_test("Test 2 finished." if test["kind"] == "roam" else
                                f"Test 1 ran out of time {test.get('away', 0) / 100:.1f} m from where it started"
@@ -795,6 +850,8 @@ class Link:
         if checking is not None:
             return checking
         test = self.auto_test  # a failed check ends the test
+        if test and test["kind"] in autopilot.MANOEUVRES:
+            return self._manoeuvre(inp, m, see, now, test, lay)
         if test and test["kind"] == "home":
             see = self._homing(test, see)
             if see is None:  # back: the test is over
