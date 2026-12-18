@@ -1428,7 +1428,7 @@
         <div class="brakeset" id="autoSet"></div>
         <div class="autotest">
           <button class="btn" id="autoTestBtn">Test drive for 10 s</button>
-          <span class="muted" id="autoLast" aria-live="polite">A car finds its steering's end stops and centres it first. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.</span>
+          <span class="muted" id="autoLast" aria-live="polite">First a car finds its steering's end stops and centres it, then drives a little forward and back to check which way is forward. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.</span>
         </div>
       </div>
       <div class="card" style="margin-top:16px" id="calCard">
@@ -2407,7 +2407,7 @@ function drawControls(force) {
     $("autoSet").innerHTML = `
       <label class="field"><span>Drives by</span>${sel("auto.mode", au.mode, [["off", "Off"], ["sensors", "Range sensor only"]])}</label>
       <label class="field"><span>Speed</span>${range("auto.speed", au.speed, 15, 80, 5, "%")}</label>
-      <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. A car first finds its steering's end stops and centres it, once each time Motors comes on. Then it goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
+      <p class="help">Turn Motors on, then hold <b>L1</b> on the controller (<b>G</b> on the keyboard): the robot drives by itself. Once each time Motors comes on, a car first finds its steering's end stops and centres it, and then drives a little forward and back, to check with the range sensor that forward is forward. Then it goes ahead slowly, turns away from what its infrared or ultrasonic sensor sees (to the side the map shows clearer), and backs up a little when it's boxed in. Let go and it stops; push a stick and you drive. The obstacle brake, Stop and the handbrake still work, and Speed is a share of the speed limit. The sensor sees a narrow line straight ahead, so chair legs and things low or to the side can be missed: stay close. Driving with the camera comes later.</p>`;
   }
   // live output on each card
   const sent = (S.link && S.link.connected && S.link.sending) || {};
@@ -3432,13 +3432,13 @@ function drawAuto() {
   const now = a.test != null ? a.note || "Test drive" : !on ? "Off" : !S.armed ? `Turn Motors on, then hold ${key}` : a.state === "ready" || a.state === "off" ? `Hold ${key} to let it drive`
     : a.note || "";
   if ($("autoNow").textContent !== now) $("autoNow").textContent = now;
-  const driving = ["centring", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
+  const driving = ["centring", "checking", "cruise", "turn", "back", "boxed", "blind"].includes(a.state);
   $("autoNow").classList.toggle("autogo", driving);
   const testing = a.test != null;
   if (driving) setHTML($("camHud"), `<b>●</b> ${testing ? "Test drive" : "Self-driving"} · ${esc(a.note || "")} · ${testing ? "Stop or push a stick to end it" : `let go of ${key} to stop`}`);
   // the top bar: lit for as long as self-driving has the car, whichever page is open
   const active = driving || a.state === "unable" || a.state === "you" || testing;
-  const sb = $("sbAuto"), short = testing ? `Test ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring"
+  const sb = $("sbAuto"), short = testing ? `Test ${Math.ceil(a.test)} s` : a.state === "centring" ? "Centring" : a.state === "checking" ? "Checking"
     : a.state === "you" ? "You drive" : "Self-driving";
   sb.classList.toggle("hidden", !active);
   sb.classList.toggle("warn", ["boxed", "blind", "unable"].includes(a.state));
@@ -3449,7 +3449,7 @@ function drawAuto() {
   if (btn.textContent !== label) btn.textContent = label;
   btn.disabled = !testing && !(S.link && S.link.connected && S.armed);
   btn.title = testing || S.armed ? "" : "Turn motors on first";
-  const last = a.last || "A car finds its steering's end stops and centres it first. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.";
+  const last = a.last || a.check || "First a car finds its steering's end stops and centres it, then drives a little forward and back to check which way is forward. Then it drives by itself for 10 s at up to 30%, and stops. Keep the page in front; Stop or a pushed stick ends it.";
   if ($("autoLast").textContent !== last) $("autoLast").textContent = last;
 }
 $("autoTestBtn").addEventListener("click", () => busy($("autoTestBtn"), async () => {

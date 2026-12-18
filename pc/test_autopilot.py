@@ -165,6 +165,119 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(steer, 1.0)  # still right: it's going round something
 
 
+class PretendCar:
+    """Drives along a line towards a wall `wall` cm ahead. reverse: forward drives it backwards;
+    steer_reverse: right steers it left. gyro: it has one (2° of turn per cm at full lock)."""
+
+    def __init__(self, wall=60.0, reverse=False, stuck=False, reach=70.0, gyro=False, steer_reverse=False, coast=0.0):
+        self.pos = self.travel = self.th = self.last = 0.0
+        self.coast = coast  # cm it rolls on after the throttle goes to 0
+        self.wall, self.reverse, self.stuck, self.reach = wall, reverse, stuck, reach
+        self.gyro, self.steer_reverse = gyro, steer_reverse
+
+    def see(self, now):
+        d = self.wall - self.pos
+        return {"dist": d if d <= self.reach else None, "hit": d <= self.reach, "fresh": True, "at": now,
+                "travel": self.travel, "gyro": self.gyro, "heading": math.radians(self.th) if self.gyro else None}
+
+    def run(self, check, limit=20.0):
+        now = 0.0
+        while now < limit:
+            thr, steer, res = check.step(now, self.see(now))
+            self.steered = getattr(self, "steered", False) or steer != 0.0
+            if res is not None:
+                return res
+            if not self.stuck:
+                dx = thr / ap.CHECK_THROTTLE * 2.0 * (-1 if self.reverse else 1)  # 2 cm per 0.1 s
+                if thr == 0 and self.last != 0:
+                    dx = math.copysign(self.coast, self.last) * (-1 if self.reverse else 1)
+                self.last = thr
+                self.pos += dx
+                self.travel += abs(dx)
+                self.th -= dx * 2.0 * steer * (-1 if self.steer_reverse else 1)  # right turns clockwise
+            now += 0.1
+        raise AssertionError("the check never finished")
+
+
+class DriveCheckTest(unittest.TestCase):
+    def test_forward_is_forward(self):
+        car = PretendCar()
+        res = car.run(ap.DriveCheck())
+        self.assertEqual((res["ok"], res["confirmed"]), (True, True), res)
+        self.assertIn("Forward is forward", res["note"])
+        self.assertAlmostEqual(car.pos, 0.0, delta=2.5)  # back where it started
+        self.assertGreaterEqual(car.travel, 2 * ap.CHECK_CM)
+
+    def test_a_reversed_drive_motor_is_caught(self):
+        res = PretendCar(reverse=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])
+        self.assertIn("Forward drives the car backwards", res["note"])
+        self.assertIn("Reverse", res["note"])
+
+    def test_driving_out_of_reach_going_forward_is_backwards(self):
+        res = PretendCar(wall=65, reverse=True).run(ap.DriveCheck())  # 65 cm, then 75: past the 70 cm reach
+        self.assertFalse(res["ok"])
+        self.assertIn("went out of reach", res["note"])
+        res = PretendCar(wall=75).run(ap.DriveCheck())  # 75, then 65: into reach
+        self.assertEqual((res["ok"], res["confirmed"]), (True, True), res)
+
+    def test_it_ends_where_it_began_even_if_it_rolls_on(self):
+        for gyro in (False, True):
+            car = PretendCar(coast=3.0, gyro=gyro)
+            res = car.run(ap.DriveCheck())
+            self.assertTrue(res["confirmed"], res)
+            self.assertAlmostEqual(car.pos, 0.0, delta=1.0)
+            self.assertAlmostEqual(car.th, 0.0, delta=2.0)
+
+    def test_without_a_gyro_the_wheels_stay_straight(self):
+        car = PretendCar()
+        car.run(ap.DriveCheck())
+        self.assertFalse(car.steered)
+
+    def test_the_gyro_confirms_it_with_nothing_in_reach(self):
+        car = PretendCar(wall=300, gyro=True)
+        res = car.run(ap.DriveCheck())
+        self.assertEqual((res["ok"], res["confirmed"]), (True, True), res)
+        self.assertIn("gyro saw it turn the right way", res["note"])
+        self.assertTrue(car.steered)
+        self.assertAlmostEqual(car.th, 0.0, delta=3)  # back the way it was facing
+
+    def test_the_gyro_catches_a_reversed_drive_with_nothing_in_reach(self):
+        res = PretendCar(wall=300, gyro=True, reverse=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])
+        self.assertIn("disagree with the gyro", res["note"])
+
+    def test_range_and_gyro_together_point_at_the_steering(self):
+        res = PretendCar(gyro=True, steer_reverse=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])
+        self.assertIn("steering is the wrong way round", res["note"])
+        res = PretendCar(gyro=True, reverse=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])
+        self.assertIn("Forward drives the car backwards", res["note"])
+
+    def test_it_says_how_far_the_wheels_and_the_sensor_saw_it_go(self):
+        res = PretendCar(gyro=True).run(ap.DriveCheck())
+        self.assertAlmostEqual(res["wheels"], ap.CHECK_CM, delta=2.5)
+        self.assertAlmostEqual(res["seen"], ap.CHECK_CM, delta=2.5)
+
+    def test_nothing_in_range_carries_on_unconfirmed(self):
+        res = PretendCar(wall=300).run(ap.DriveCheck())
+        self.assertEqual((res["ok"], res["confirmed"]), (True, False))
+        self.assertIn("nothing was within", res["note"])
+
+    def test_wheels_that_dont_turn_fail(self):
+        res = PretendCar(stuck=True).run(ap.DriveCheck())
+        self.assertFalse(res["ok"])
+        self.assertIn("hardly turned", res["note"])
+
+    def test_waits_for_a_reading_first(self):
+        check, car = ap.DriveCheck(), PretendCar()
+        blind = dict(car.see(0.0), fresh=False)
+        self.assertEqual(check.step(0.0, blind), (0.0, 0.0, None))
+        self.assertEqual(check.step(1.0, blind), (0.0, 0.0, None))
+        self.assertEqual(check.phase, "start")
+
+
 class InputTest(unittest.TestCase):
     def test_stands_in_for_the_sticks_the_controls_use(self):
         car = mapping.validate(mapping.CAR)
@@ -243,6 +356,7 @@ class PracticeCarTest(unittest.TestCase):
         if centred:
             with self.link.lock:
                 self.link.steer_found = self.epoch
+                self.link.check_res = (self.epoch, {"ok": True, "confirmed": True, "note": ""})
 
     def tearDown(self):
         self.link.disconnect()
@@ -294,10 +408,14 @@ class PracticeCarTest(unittest.TestCase):
             self.assertTrue(self.link.set_input(inp, self.epoch), self.link.status()["stopWhy"])
             a = self.link.status()["auto"]
             if not states or states[-1] != a["state"]:
+                if a["state"] == "checking":
+                    self.pose_before = self.fake.pose
+                elif states and states[-1] == "checking":
+                    self.pose_after = self.fake.pose
                 states.append(a["state"])
-            if a["state"] not in ("ready", "centring"):
+            if a["state"] not in ("ready", "centring", "checking"):
                 break
-            if a["state"] == "centring":
+            if a["state"] == "centring":  # (while checking, it does drive, a little)
                 self.assertLess(abs(self.link.world.speed), 1, "it drove while the steering searched")
             time.sleep(0.03)
         return time.monotonic() - t, states
@@ -305,7 +423,7 @@ class PracticeCarTest(unittest.TestCase):
     def test_self_driving_finds_the_steering_first_once_per_motors_on(self):
         self.link.stop(self.epoch)
         self.arm()
-        took, states = self.until_driving(dict(self.still, auto=True))
+        took, states = self.until_driving(dict(self.still, auto=True), limit=25)
         self.assertIn("centring", states)
         self.assertEqual(states[-1], "cruise", states)
         self.assertEqual(self.link.cal.job["state"], "done", self.link.cal.job)
@@ -315,14 +433,43 @@ class PracticeCarTest(unittest.TestCase):
         self.assertNotIn("centring", states)
         self.link.stop(self.epoch)  # Motors off and on: it searches again
         self.arm()
-        _, states = self.until_driving(dict(self.still, auto=True))
+        _, states = self.until_driving(dict(self.still, auto=True), limit=25)
         self.assertIn("centring", states)
+
+    def test_self_driving_checks_forward_and_back_after_the_steering(self):
+        # from wherever it was left, not facing the box it starts in front of: drive off by hand first
+        self.hold(1.5, dict(self.still, ry=-0.5, lx=-1.0))
+        self.hold(0.5, self.still)
+        self.link.stop(self.epoch)
+        self.arm()  # the real thing: steering first, then the check (the practice car's steering starts off centre)
+        took, states = self.until_driving(dict(self.still, auto=True), limit=25)
+        self.assertEqual([x for x in states if x in ("centring", "checking")], ["centring", "checking"], states)
+        self.assertEqual(states[-1], "cruise", (states, self.link.status()["auto"]))
+        self.assertIn("Forward is forward", self.link.status()["auto"]["check"])
+        (x0, y0, th0), (x1, y1, th1) = self.pose_before, self.pose_after
+        self.assertLess(math.hypot(x1 - x0, y1 - y0), 5, "the check didn't end where it began")
+        self.assertLess(abs(math.degrees(th1 - th0)), 8)
+
+    def test_a_reversed_drive_motor_stops_self_driving(self):
+        m = mapping.validate(dict(mapping.CAR, auto={"mode": "sensors", "speed": 60}))
+        for p, c in m["ports"].items():
+            if c["mode"] == "speed":
+                c["invert"] = not c.get("invert")
+        self.link.set_mapping(mapping.validate(m))
+        self.link.stop(self.epoch)
+        self.arm()
+        _, states = self.until_driving(dict(self.still, auto=True), limit=25)
+        a = self.link.status()["auto"]
+        self.assertEqual(a["state"], "unable", (states, a))
+        self.assertRegex(a["note"], "Forward drives the car backwards|disagree with the gyro")
+        self.hold(1.0, dict(self.still, auto=True))
+        self.assertLess(abs(self.link.world.speed), 1)  # and it stays put
 
     def test_test_drive_counts_its_seconds_from_when_the_steering_is_centred(self):
         self.link.stop(self.epoch)
         self.arm()
         self.assertTrue(self.short_test(1.5)["ok"])
-        took, states = self.until_driving(self.still)
+        took, states = self.until_driving(self.still, limit=25)
         self.assertGreater(took, 1.5)  # longer than the test itself, and it hasn't finished
         self.assertIn("centring", states)
         self.assertIsNotNone(self.link.status()["auto"]["test"])

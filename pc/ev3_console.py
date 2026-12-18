@@ -142,6 +142,9 @@ class Link:
         self.auto_info = {"state": "off", "note": "", "held": False}
         self.auto_test = None  # the page's Test drive while it runs: {"epoch", "until", "travel0", "turns", ...}
         self.auto_last = ""    # how the last Test drive went
+        self.check = None      # the drive check (forward and back) while it runs, and the Motors-on it's for
+        self.check_epoch = None
+        self.check_res = None  # (epoch, result) of the last drive check
         self.steer_found = None  # the Motors-on (epoch) in which the steering's end stops were last found
         self.steer_tried = None  # ... and in which that was last tried
         self.need_centre = True  # the steering's centre may be wherever it pointed when the program started
@@ -571,6 +574,7 @@ class Link:
                 "holds": self.holds,
                 "drops": self.drops,
                 "auto": dict(self.auto_info, last=self.auto_last,
+                             check=self.check_res[1]["note"] if self.check_res and self.check_res[0] == self.epoch else None,
                              test=round(max(0.0, self.auto_test["until"] - time.monotonic()), 1) if self.auto_test else None),
             }
 
@@ -620,7 +624,37 @@ class Link:
         return {"dist": eye["dist"] if eye else None, "hit": bool(eye and eye["hit"]),
                 "fresh": bool(eye) and now - eye["at"] <= brake.STALE, "heading": th if trust else None,
                 "travel": self.world.travelled(), "speed": self.world.speed, "tank": tank,
-                "clear_left": left, "clear_right": right, "behind": behind}
+                "clear_left": left, "clear_right": right, "behind": behind,
+                "at": eye["at"] if eye else float("-inf"), "gyro": gyro}
+
+    def _drive_check(self, inp, m, see, now, test):
+        """After the steering, before self-driving: a little forward and back, to check with the range
+        sensor that forward is forward (autopilot.DriveCheck), once each time Motors comes on. Lock held.
+        Returns the input to use while it runs or after it failed, or None once the car may drive."""
+        cr = self.check_res
+        if cr and cr[0] == self.epoch:
+            if cr[1]["ok"]:
+                return None
+            self.auto.reset()
+            if test:
+                self._end_test(f"Test stopped: {cr[1]['note']}")
+            self.auto_info = {"state": "unable", "note": cr[1]["note"] + " Then turn Motors off and on to check again.",
+                              "held": True}
+            return inp
+        if self.check is None or self.check_epoch != self.epoch:
+            self.check, self.check_epoch = autopilot.DriveCheck(), self.epoch
+        thr, steer, res = self.check.step(now, see)
+        if res is None:
+            self.auto.reset()
+            if test:
+                test["until"] = now + test["seconds"]  # the 10 s start once the checks are done
+            self.auto_info = {"state": "checking", "note": self.check.note, "held": True}
+            return autopilot.as_input(inp, m, thr, steer)
+        self.check = None
+        self.check_res = (self.epoch, res)
+        if test and res["ok"]:
+            test["travel0"], test["check"] = see["travel"], res["note"]  # count the drive from here
+        return None if res["ok"] else self._drive_check(inp, m, see, now, test)
 
     def _autopilot(self, inp, see, m, lay, eye, robot, now):
         """Self-driving (pc/autopilot.py): while the page says its button is held, the autopilot's
@@ -641,6 +675,7 @@ class Link:
             conf = dict(conf, mode="sensors", speed=min(conf["speed"], autopilot.TEST_SPEED))
         held = bool(inp and inp.get("auto")) or test is not None
         if not held or conf["mode"] == "off" or self.turn_job or self._direct():
+            self.check = None  # let go mid-check: it starts again from the beginning
             if self.auto.since is not None:
                 self.auto.reset()
             self.auto_info = {"state": "off" if conf["mode"] == "off" else "ready", "note": "", "held": held}
@@ -652,6 +687,7 @@ class Link:
             return inp
         if autopilot.taking_over(inp):
             self.auto.reset()
+            self.check = None
             self.auto_info = {"state": "you", "note": "You're driving. Let go of the sticks to hand back.", "held": True}
             return inp
         wait = self._steer_first(lay, now)
@@ -663,6 +699,10 @@ class Link:
                 test["until"] = now + test["seconds"]  # the 10 s start once the steering is centred
             self.auto_info = {"state": wait[0], "note": wait[1], "held": True}
             return inp
+        checking = self._drive_check(inp, m, see, now, test)
+        if checking is not None:
+            return checking
+        test = self.auto_test  # a failed check ends the test
         thr, steer = self.auto.step(now, see, conf, brake.settings(m.get("brake")))
         self.auto_info = {"state": self.auto.state, "note": self.auto.note, "held": True}
         if test and self.auto.state != test["prev"]:
@@ -994,9 +1034,10 @@ class FakeEV3:
                     motors = " ".join(f"m{k}={int(tacho[k])}:{int(speeds[k])}:{int(stalled[k])}:-" for k in ("A", "B", "C", "D"))
                     wifi = -48 - int(abs(truth.x) / 10)  # weaker the further it drives, like a real one
                     ir, col = practice_sensors(truth.x, truth.y, truth.th)
+                    gyro = round(math.degrees(truth.th))  # anticlockwise positive, whole degrees, like the EV3 gyro
                     conn.sendall((f"T {volts:.2f} {0.15 + 0.6 * load:.3f} {0.55 * load:.3f} "
                                   "A=125:8h B=125:7h C=125:7h D=125:8h 1=121:16 2=126:126 3=122:29h 4=122:33h "
-                                  f"{motors} s3=col:{col} s4=ir:{ir} w={wifi}\n").encode())
+                                  f"{motors} s1=gy:{gyro} s3=col:{col} s4=ir:{ir} w={wifi}\n").encode())
                     with self.lock:
                         self.motors_now = {k: round(speeds[k] / max_dps[k] * 100) for k in speeds}
                 try:

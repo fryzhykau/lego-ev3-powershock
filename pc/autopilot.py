@@ -58,7 +58,9 @@ def times(n):
 
 def test_summary(why, test):
     """How a Test drive went, in a sentence for the page."""
-    cm = test.get("travel", test["travel0"]) - test["travel0"]
+    cm = max(0.0, test.get("travel", test["travel0"]) - test["travel0"])
+    if test.get("check"):
+        why = f"{why} {test['check']}"
     did = [f"{what} {times(test[k])}" for what, k in (("turned", "turns"), ("backed up", "backs"),
                                                        ("was boxed in", "boxed")) if test[k]]
     if not did:
@@ -100,6 +102,165 @@ def ready(mapping, lay, eye_kind, facing):
     if facing != 1:
         return "The range sensor doesn't face ahead: check Sensor angle in the robot's sizes."
     return None
+
+
+CHECK_CM = 10.0      # the drive check: forward this far, then back as far
+CHECK_S = 2.5        # ... each way for this long at most (the brake may slow it)
+CHECK_THROTTLE = 0.3  # ... at this much stick
+CHECK_STEER = 0.5    # ... with the wheels turned right this much when a gyro can see the car turn
+CHECK_SETTLE_S = 0.5  # stopped this long before reading the distance, so the reading is from where it stopped
+CHECK_SAMPLES = 3     # ... and from this many readings (the brick sends 4 a second)
+CHECK_MIN_CM = 3.0   # the wheels must turn at least this far each way
+CHECK_SEEN_CM = 4.0  # the distance ahead must change at least this much to count
+CHECK_TURN_DEG = 3.0  # the gyro must see it turn at least this much each way to count
+FLIP = "Turn Reverse on (or off) for the {} on the Driving page."
+
+
+class DriveCheck:
+    """Before driving itself, the robot drives forward a little and back again, and checks with its
+    sensors that the controls do what they say: the wheel angles can't tell, since they follow the
+    controls' Reverse settings too. It works from wherever the car stands:
+      - the range sensor, when something is in reach ahead: forward must bring it closer;
+      - the gyro, from anywhere: with the wheels turned right, forward must turn the car clockwise and
+        back must turn it anticlockwise. That can't tell a reversed drive from reversed steering
+        (either flips the turn), but it does show that something is the wrong way round.
+    With neither, it says it couldn't confirm, and the car drives on."""
+
+    def __init__(self):
+        self.phase, self.since, self.travel0, self.heading0 = "start", None, 0.0, None
+        self.dist, self.moved, self.turned, self.samples = [], [], [], {}
+        self.leg0 = 0.0     # travel when the leg began, to count the roll-on after it stopped too
+        self.target = CHECK_CM  # how far this leg drives: back as far as forward went, to end where it began
+        self.coast = 0.0    # cm it rolled on after the forward leg stopped
+        self.gyro = False
+        self.note = "Checking which way is forward: a little forward, then back."
+
+    def _go(self, phase, now, see):
+        self.phase, self.since, self.travel0 = phase, now, see.get("travel", 0.0)
+        if phase in ("forward", "back"):
+            self.heading0 = see.get("heading")
+        self.samples = {}  # readings taken standing still: {when it arrived: cm, or None for nothing seen}
+
+    def _standing(self, now, see):
+        """While standing still: gathers readings that arrived after it stopped. Returns the distance
+        (the middle of a few readings, since one can drop out or jump) or None for nothing seen, once
+        there are enough; or False while it's still waiting."""
+        t = now - self.since
+        if see["fresh"] and see.get("at", now) > self.since + 0.1:
+            self.samples[see.get("at", now)] = see["dist"] if see["hit"] and see["dist"] is not None else None
+        if (t < CHECK_SETTLE_S or len(self.samples) < CHECK_SAMPLES) and t < CHECK_SETTLE_S + 3:
+            return False
+        if self.phase == "start" and not self.samples:
+            return False  # no reading at all yet: don't set off blind
+        hits = sorted(d for d in self.samples.values() if d is not None)
+        if not hits or len(hits) * 2 < len(self.samples):
+            return None  # mostly nothing in reach
+        return hits[len(hits) // 2]
+
+    def step(self, now, see):
+        """Returns (throttle, steer, result): result is None while it runs, then
+        {"ok", "confirmed", "note", "wheels", "seen"}."""
+        if self.since is None:
+            self._go("start", now, see)
+            self.gyro = bool(see.get("gyro")) and see.get("heading") is not None
+        steer = CHECK_STEER if self.gyro else 0.0
+        t = now - self.since
+        moved = abs(see.get("travel", 0.0) - self.travel0)
+        if self.phase in ("forward", "back"):
+            if moved < self.target and t < CHECK_S:
+                return (CHECK_THROTTLE if self.phase == "forward" else -CHECK_THROTTLE), steer, None
+            self.driven = moved
+            leg0 = self.heading0
+            self._go("settle-" + self.phase, now, see)
+            self.heading0 = leg0
+            return 0.0, steer, None
+        # standing still (before, or after a move): a few readings from here
+        d = self._standing(now, see)
+        if d is False:
+            return 0.0, steer, None
+        self.dist.append(d)
+        if self.phase != "start":
+            total = abs(see.get("travel", 0.0) - self.leg0)  # with the roll-on after it stopped
+            self.moved.append(total)
+            if self.phase == "settle-forward":
+                self.coast = max(0.0, total - self.driven)
+                self.target = max(1.0, total - self.coast)  # stop early by as much as it rolls on
+        if self.phase != "start" and self.gyro and see.get("heading") is not None and self.heading0 is not None:
+            self.turned.append(math.degrees(see["heading"] - self.heading0))  # anticlockwise positive
+        if self.phase == "start":
+            self._go("forward", now, see)
+            self.leg0 = self.travel0
+            return CHECK_THROTTLE, steer, None
+        if self.phase == "settle-forward":
+            self._go("back", now, see)
+            self.leg0 = self.travel0
+            return -CHECK_THROTTLE, steer, None
+        return 0.0, 0.0, self._verdict()
+
+    def _range(self):
+        """What the range sensor says: (True, False or None for can't tell, how it saw it, cm it saw it move)."""
+        d0, d1, d2 = self.dist
+        if self.gyro and None in (d0, d1, d2):
+            # driving an arc, the sensor's line swings sideways: losing something or finding it
+            # says nothing about which way it went, so the gyro decides
+            return None, "the range sensor lost sight of what was ahead while it turned", None
+        if d0 is not None and d1 is None and d2 is not None:
+            return False, "what's ahead went out of reach driving forward, and came back driving back", None
+        if d0 is None and d1 is not None and d2 is None:
+            return True, "something came into reach driving forward, and went again driving back", None
+        if None in (d0, d1, d2):
+            return None, "nothing was within the range sensor's reach", None
+        df, db = d1 - d0, d2 - d1
+        seen = (abs(df) + abs(db)) / 2
+        if df <= -CHECK_SEEN_CM and db >= CHECK_SEEN_CM:
+            return True, f"what's ahead came {-df:.0f} cm closer driving forward, and went {db:.0f} cm back", seen
+        if df >= CHECK_SEEN_CM and db <= -CHECK_SEEN_CM:
+            return False, f"what's ahead got {df:.0f} cm further away driving forward", seen
+        return None, f"the distance ahead hardly changed ({df:+.0f} cm, then {db:+.0f} cm)", seen
+
+    def _turn(self):
+        """What the gyro says: True, False, or None for can't tell."""
+        if not self.gyro or len(self.turned) < 2:
+            return None
+        fwd, back = self.turned
+        if fwd <= -CHECK_TURN_DEG and back >= CHECK_TURN_DEG:
+            return True
+        if fwd >= CHECK_TURN_DEG and back <= -CHECK_TURN_DEG:
+            return False
+        return None
+
+    def _verdict(self):
+        fwd, back = self.moved
+        wheels = (fwd + back) / 2
+        out = {"wheels": round(wheels, 1), "seen": None}
+        if fwd < CHECK_MIN_CM or back < CHECK_MIN_CM:
+            way = "forward" if fwd < CHECK_MIN_CM else "back"
+            return dict(out, ok=False, confirmed=False,
+                        note=f"The drive check failed: the wheels hardly turned going {way} "
+                             f"({min(fwd, back):.0f} cm). Is the car free to move, with something not too close ahead?")
+        ahead, how, seen = self._range()
+        out["seen"] = None if seen is None else round(seen, 1)
+        turn = self._turn()
+        if ahead is False:
+            return dict(out, ok=False, confirmed=False,
+                        note=f"Forward drives the car backwards: {how}. " + FLIP.format("drive motor"))
+        if turn is False:
+            if ahead:
+                return dict(out, ok=False, confirmed=False,
+                            note="The steering is the wrong way round: steering right turned the car left. "
+                                 + FLIP.format("steering motor") + " (If the map turns the wrong way too, "
+                                 "it's the gyro: set its direction in the robot's sizes.)")
+            return dict(out, ok=False, confirmed=False,
+                        note="Forward and the steering disagree with the gyro: steering right while driving forward "
+                             "turned the car left. Either forward drives backwards or the steering is reversed: watch "
+                             "it drive, then turn Reverse on (or off) for that motor on the Driving page.")
+        if ahead or turn:
+            said = [x for x in (how if ahead else None, "the gyro saw it turn the right way" if turn else None) if x]
+            return dict(out, ok=True, confirmed=True, note="Forward is forward: " + " and ".join(said) + ".")
+        why = how + ", and the gyro saw too little turning" if self.gyro else how
+        return dict(out, ok=True, confirmed=False,
+                    note=f"Forward wasn't confirmed: {why}, while the wheels counted {wheels:.0f} cm each way. "
+                         "It drives on: watch that it goes the right way.")
 
 
 class Autopilot:
